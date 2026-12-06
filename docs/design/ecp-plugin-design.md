@@ -85,7 +85,7 @@
 | 单条公告下载 zip 附件 | `resolve_target` + `fetch_zip` + `extract_members` 可用 | 满足 |
 | 附件重命名为“标题+日期” | `attachment_stem()` 输出 `标题 _YYYY-MM-DD`；样例已验证 | 满足 |
 | 每条公告一个 PDF | 解压全部成员；单 PDF 正常，多 PDF 用 `_1`/`_2` | 部分满足 |
-| 无附件时的行为 | 默认写 `.txt`；`--require-attachment` 可改为失败 | 可用，需按场景选择 |
+| 无附件时的行为 | 默认写 `.txt`；`--require-attachment` 记 `no_attachment` 并跳过后续重试 | 可用，需按场景选择 |
 | 断点续跑 | CSV 台账 + 文件存在性检查 | 满足（CLI 范围） |
 | 限速/重试 | 1.2s + jitter、2 次重试 | 满足 |
 | DataHub 入库/可查询 | 只落文件 + manifest/CSV，没有 TableBatch/业务表 | **不满足** |
@@ -234,7 +234,7 @@ ecp_attachment(
 3. 长度上限按平台调整（Windows 建议总路径 < 240 字符）；截断时保留日期后缀，不要把 `_YYYY-MM-DD.pdf` 截掉。
 4. 同名冲突：优先加 notice_id 后缀（`标题 _2026-12-05_<notice_id>.pdf`），不要用无序 `_2` 破坏可追溯性。
 5. 一个 zip 内有多个 PDF：默认按 `标题 _日期_1.pdf`、`_2.pdf` 命名并记录 `member_name`；如果业务确认每公告只有一个 PDF，可在配置中要求“只接受单 PDF，多 PDF 进人工复核”。
-6. 无附件/HTML-only：不生成伪 `.pdf`；记录 `no_attachment`，可另存 `.txt` 作为辅助证据，或在 `--require-attachment` 模式下判失败。
+6. 无附件/HTML-only：不生成伪 `.pdf`；默认另存 `.txt` 作为辅助证据，`--require-attachment` 模式下记录终态 `no_attachment` 并跳过后续重试。
 7. `.sig`、目录、空成员跳过；文件名/路径不得来自 zip 内路径（避免路径穿越），只使用标题+日期+序号。
 
 ### 4.4 保存哪些、不保存哪些
