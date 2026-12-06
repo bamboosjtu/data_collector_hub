@@ -221,6 +221,7 @@ tests/
 
 ## Documentation
 
+- [docs/design/ecp-plugin-design.md](docs/design/ecp-plugin-design.md) — ECP 采集插件设计（附件、表格抽取、列映射/AI）
 - [docs/runbook/mvp-ops-runbook.md](docs/runbook/mvp-ops-runbook.md) — 运维手册（环境变量、启动顺序、备份、常见问题）
 - [docs/runbook/mvp-release-checklist.md](docs/runbook/mvp-release-checklist.md) — 发布前验收清单
 - [docs/devlog/dcp-mvp-final-acceptance.md](docs/devlog/dcp-mvp-final-acceptance.md) — 最终联调验收报告（历史记录）
