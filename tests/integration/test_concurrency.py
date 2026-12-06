@@ -50,6 +50,76 @@ class _NoopJobService:
         return JobResult(ingestion_job_id="ing_noop", status="accepted")
 
 
+class _StoreJobService:
+    """Minimal JobService substitute that creates real child jobs in SQLite."""
+
+    def __init__(self, store: DataHubStore):
+        self.store = store
+        self.counter = 0
+
+    def submit_command(self, command, params, *, source="api", parent_job_id=None):
+        self.counter += 1
+        job_id = f"child_{self.counter}"
+        self.store.create_ingestion_job(
+            ingestion_job_id=job_id,
+            producer_job_id=f"producer_{self.counter}",
+            job_type=command,
+            params=params,
+            plugin_id="dcp",
+            parent_job_id=parent_job_id,
+        )
+        return JobResult(ingestion_job_id=job_id, status="accepted")
+
+
+class TestSchedulerRealStore:
+    def test_submit_and_close_with_real_sqlite(self, store):
+        from src.datahub.core.fanout_scheduler import _advance_fanout_run
+
+        store.create_ingestion_job(
+            ingestion_job_id="parent_real",
+            producer_job_id="producer_parent",
+            job_type="parent_cmd",
+            params={},
+            plugin_id="dcp",
+        )
+        store.create_fanout_run_with_items(
+            parent_job_id="parent_real",
+            plugin_id="dcp",
+            parent_command="parent_cmd",
+            child_command="child_cmd",
+            param_sets=[{"projectCode": "P1"}],
+            max_concurrency=1,
+            cooldown_seconds=0,
+        )
+        job_service = _StoreJobService(store)
+        run = store.get_fanout_run("parent_real")
+
+        _advance_fanout_run(
+            store, {}, [], run,
+            callback_base_url="http://localhost:8000",
+            callback_headers=None,
+            scheduler_id="test-real",
+            job_service=job_service,
+        )
+        items = store.list_fanout_items_with_child_jobs("parent_real")
+        assert len(items) == 1
+        assert items[0]["item_status"] == "submitted"
+        child_id = items[0]["child_job_id"]
+        assert child_id
+
+        store.mark_job(child_id, status="succeeded")
+        run = store.get_fanout_run("parent_real")
+        _advance_fanout_run(
+            store, {}, [], run,
+            callback_base_url="http://localhost:8000",
+            callback_headers=None,
+            scheduler_id="test-real",
+            job_service=job_service,
+        )
+        assert store.get_fanout_run("parent_real")["status"] == "succeeded"
+        assert store.get_job("parent_real")["status"] == "succeeded"
+
+
 class TestConcurrentIngestion:
     def test_same_message_is_ingested_once(self, store):
         plugins = load_all_plugins(Path("plugins"))

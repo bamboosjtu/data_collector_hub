@@ -57,7 +57,7 @@ Windows 下所有 YAML/文本读取显式使用 `encoding="utf-8"`；CI 同时�
 | `test_plugin_handler.py` | plugin handler 前缀校验，防止跨插件加载 |
 | `test_status_poll.py` | downloader 状态轮询、heartbeat/stale 判定、parent/child job 聚合 |
 | `test_security_and_ingestion.py` | fail-closed API key、table-stats 白名单、幂等四态、失败落库、查询 limit、schema 迁移、DTO |
-| `test_concurrency.py` | 真实 SQLite 并发：重复入库抑制、plan run 原子创建、retry CAS |
+| `test_concurrency.py` | 真实 SQLite 并发：重复入库抑制、plan run 原子创建、retry CAS、fanout submit/close |
 
 ## E2E 策略
 
