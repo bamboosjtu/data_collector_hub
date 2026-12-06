@@ -49,6 +49,13 @@ _MESSAGE_FIELDS = (
 )
 
 
+def _job_dto(row: dict[str, Any], *, include_producer_status: bool = False) -> dict[str, Any]:
+    dto = dict(row)
+    if not include_producer_status:
+        dto.pop("producer_status_json", None)
+    return dto
+
+
 def _message_dto(row: dict[str, Any], *, include_payload: bool = False) -> dict[str, Any]:
     dto = {field: row.get(field) for field in _MESSAGE_FIELDS}
     if include_payload:
@@ -150,13 +157,15 @@ def build_ingestion_router(
         trigger_key: str | None = Query(default=None),
         q: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        return store.list_jobs_page(
+        page = store.list_jobs_page(
             limit=limit, offset=offset,
             status=status, source=source,
             parent_job_id=parent_job_id,
             retry_of_job_id=retry_of_job_id,
             trigger_key=trigger_key, q=q,
         )
+        page["items"] = [_job_dto(item) for item in page["items"]]
+        return page
 
     @router.get("/ingestion/v1/jobs/summary", dependencies=[Depends(require_scope(store, "admin"))])
     def jobs_summary(
@@ -175,15 +184,18 @@ def build_ingestion_router(
         )
 
     @router.get("/ingestion/v1/jobs/{ingestion_job_id}", dependencies=[Depends(require_scope(store, "admin"))])
-    def get_job(ingestion_job_id: str) -> dict[str, Any]:
+    def get_job(
+        ingestion_job_id: str,
+        include_producer_status: bool = Query(default=False),
+    ) -> dict[str, Any]:
         row = store.get_job(ingestion_job_id)
         if not row:
             raise HTTPException(status_code=404, detail="ingestion job not found")
-        return row
+        return _job_dto(row, include_producer_status=include_producer_status)
 
     @router.get("/ingestion/v1/jobs/{parent_job_id}/children", dependencies=[Depends(require_scope(store, "admin"))])
     def list_child_jobs(parent_job_id: str) -> dict[str, Any]:
-        children = store.list_child_jobs(parent_job_id)
+        children = [_job_dto(row) for row in store.list_child_jobs(parent_job_id)]
         return {"parent_job_id": parent_job_id, "total": len(children), "items": children}
 
     @router.get("/ingestion/v1/fanout-runs", dependencies=[Depends(require_scope(store, "admin"))])

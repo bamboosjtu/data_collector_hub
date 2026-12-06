@@ -85,6 +85,32 @@ class TestAuth:
         assert client.get("/metadata", headers=_auth(token)).status_code == 401
 
 
+class TestJobProducerStatusDTO:
+    def test_producer_status_is_opt_in(self, app_client):
+        app, client = app_client
+        store = app.state.store
+        store.create_ingestion_job(
+            ingestion_job_id="job_dto",
+            producer_job_id="dl_dto",
+            job_type="test",
+            params={},
+            plugin_id="dcp",
+        )
+        store.mark_job("job_dto", status="succeeded", producer_status={"raw": "payload"})
+
+        listed = client.get("/ingestion/v1/jobs", headers=_auth()).json()["items"][0]
+        assert "producer_status_json" not in listed
+
+        default = client.get("/ingestion/v1/jobs/job_dto", headers=_auth()).json()
+        assert "producer_status_json" not in default
+
+        with_status = client.get(
+            "/ingestion/v1/jobs/job_dto?include_producer_status=true",
+            headers=_auth(),
+        ).json()
+        assert "producer_status_json" in with_status
+
+
 class TestRawPayloadDTO:
     def test_failed_message_payload_is_opt_in(self, app_client):
         _app, client = app_client

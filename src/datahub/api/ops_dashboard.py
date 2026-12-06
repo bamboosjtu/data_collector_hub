@@ -564,7 +564,7 @@ function renderRunDetail(run) {
 async function showJobDetail(jobId) {
   openDrawer('Job Detail', jobId, '<p style="color:var(--muted)">Loading...</p>');
   try {
-    const r = await fetch(API+'/ingestion/v1/jobs/'+encodeURIComponent(jobId), {headers});
+    const r = await fetch(API+'/ingestion/v1/jobs/'+encodeURIComponent(jobId)+'?include_producer_status=true', {headers});
     const data = await r.json();
     if (!r.ok) {
       const d = data.detail || data;
