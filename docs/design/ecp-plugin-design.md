@@ -75,11 +75,11 @@
 
 ### 2.4 针对“定时采集所有中标结果公告”的需求差距
 
-目标是：定时扫描“首页 > 招标采购 > 中标（成交）结果公告”列表，逐条下载每条公告的附件 PDF，并按 `标题 _YYYY-MM-DD.pdf` 命名。
+目标是：定时扫描“首页 > 招标采购 > 中标（成交）结果公告”和“推荐中标候选人公示”两个列表，逐条下载每条公告的附件 PDF，并按 `标题 _YYYY-MM-DD.pdf` 命名；PDF 内表格抽取为 CSV。当前脚本默认 `--menu both` 同时覆盖两个栏目。
 
 | 需求 | 当前 `ecp_attach.py`（2026-12 改造后） | 结论 |
 |---|---|---|
-| 自动发现列表页所有公告 | 默认模式调用 `searchList(searchValue=栏目 ID)` 分页发现；支持 `--menu result/candidate/both` | 满足近 3 天发现 |
+| 自动发现列表页所有公告 | 默认模式同时扫描结果公告与候选人公示两个栏目；`searchList(searchValue=栏目 ID)` 分页发现；`--menu result/candidate/both` 可限定 | 满足近 3 天发现 |
 | 分页/增量/日期窗口 | `--days`（默认 3）；按 `noticePublishTime` 倒序，早于 since 即停止 | 满足 |
 | 定时调度 | CLI 脚本，无 job/scheduler/插件 | **不满足** |
 | 单条公告下载 zip 附件 | `resolve_target` + `fetch_zip` + `extract_members` 可用 | 满足 |
@@ -91,6 +91,13 @@
 | 断点续跑 | CSV 台账 + 文件存在性检查 | 满足（CLI 范围） |
 | 限速/重试 | 1.2s + jitter、2 次重试 | 满足 |
 | DataHub 入库/可查询 | 只落文件 + manifest/CSV，没有 TableBatch/业务表 | **不满足** |
+
+2026-12-06 实际采集（最近 3 天，含两个栏目）：
+
+- 共 144 条：结果公告 90 条，候选人公示 54 条。
+- 116 条成功（129 个 PDF、308 个 CSV）；28 条无附件，记为 `no_attachment`。
+- 重复运行 144 条全部跳过；`.sign` 等非 PDF 成员不保存。
+- 表格抽取使用 `pdfplumber`；同表头连续页已合并，多表输出 `_p{page}_t{index}.csv`。
 
 补充实测（2026-12-06）：
 
@@ -237,7 +244,7 @@ ecp_attachment(
 4. 同名冲突：优先加 notice_id 后缀（`标题 _2026-12-05_<notice_id>.pdf`），不要用无序 `_2` 破坏可追溯性。
 5. 一个 zip 内有多个 PDF：默认按 `标题 _日期_1.pdf`、`_2.pdf` 命名并记录 `member_name`；如果业务确认每公告只有一个 PDF，可在配置中要求“只接受单 PDF，多 PDF 进人工复核”。
 6. 无附件/HTML-only：不生成伪 `.pdf`，也不写 `.txt`；记录终态 `no_attachment` 并跳过后续重试。
-7. `.sig`、目录、空成员跳过；文件名/路径不得来自 zip 内路径（避免路径穿越），只使用标题+日期+序号。
+7. `.sig`/`.sign` 等签名文件、目录、空成员跳过；只保存 PDF，文件名/路径不得来自 zip 内路径（避免路径穿越），只使用标题+日期+序号。
 
 ### 4.4 保存哪些、不保存哪些
 
@@ -504,7 +511,7 @@ plugins/ecp/
 | 命令 | 类型 | 说明 |
 |---|---|---|
 | `refresh_ecp_notice` | plugin_handler | 单公告：notice + attachment 元数据 + 表格抽取 + canonical 入库 |
-| `refresh_ecp_notices_window` | plugin_handler + fan-out | 按栏目/日期窗口扫描列表，按 notice fan-out |
+| `refresh_ecp_notices_window` | plugin_handler + fan-out | 按栏目/日期窗口扫描列表（结果公告 + 候选人公示），按 notice fan-out |
 | `extract_ecp_attachment_tables` | plugin_handler | 对已保存但未抽取的附件重跑抽取（可重试） |
 | `remap_ecp_tables` | plugin_handler/admin | 对指定 header fingerprint 重跑映射/应用人工映射 |
 | `cleanup_ecp_artifacts` | scheduled | 按 TTL 清理附件文件 |
