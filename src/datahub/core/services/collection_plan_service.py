@@ -16,7 +16,8 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from src.datahub.core.services.job_service import JobService, JobServiceError
+from src.datahub.core.services.job_service import JobService
+from src.datahub.core.services.plan_executor import execute_plan_run
 from src.datahub.core.services.plan_types import (
     CollectionPlanError,
     StartPlanRunResult,
@@ -164,120 +165,7 @@ class CollectionPlanService:
         return StartPlanRunResult(run_id=run_id, status="running")
 
     def _execute_run(self, run_id: str, plan_name: str, source: str) -> None:
-        """Execute a plan run in the background and always persist a terminal state."""
-        try:
-            self._execute_run_impl(run_id, plan_name, source)
-        except Exception as exc:
-            logger.exception("plan %s run %s crashed", plan_name, run_id)
-            self._store.update_scheduled_run(run_id, status="failed", error=f"executor crashed: {exc}")
-
-    def _execute_run_impl(self, run_id: str, plan_name: str, source: str) -> None:
-        """Execute a plan run; errors are caught by the public wrapper."""
-        plan = self._store.get_scheduled_plan(plan_name)
-        if not plan:
-            self._store.update_scheduled_run(run_id, status="failed", error="plan not found during execution")
-            return
-
-        config = json.loads(plan["config_json"] or "{}")
-        plan_timeout = config.get("wait_timeout_seconds", 3600)
-        plan_poll_interval = config.get("poll_interval_seconds", 5)
-
-        run_status = "succeeded"
-        run_error = None
-        failed = False
-
-        step_rows = self._store.get_scheduled_run_steps(run_id)
-        for step_row in step_rows:
-            step_id = step_row["id"]
-            command_name = step_row["command_name"]
-            params = json.loads(step_row["params_json"] or "{}")
-            wait_for_terminal = bool(step_row["wait_for_terminal"])
-
-            # If a previous step failed, mark remaining as skipped
-            if failed:
-                self._store.update_scheduled_run_step(
-                    step_id, status="skipped", error="previous step failed",
-                )
-                continue
-
-            # Mark step running and heartbeat the run.
-            self._store.update_scheduled_run_step(step_id, status="running")
-            self._store.update_scheduled_run(run_id, status="running")
-
-            try:
-                job_result = self._job_service.submit_command(
-                    command_name, params, source=source,
-                )
-                self._store.update_scheduled_run_step(
-                    step_id, job_id=job_result.ingestion_job_id,
-                )
-            except JobServiceError as exc:
-                self._store.update_scheduled_run_step(
-                    step_id, status="failed", error=exc.message,
-                    job_id=exc.ingestion_job_id,
-                )
-                run_status = "failed"
-                run_error = f"step {command_name} failed: {exc.message}"
-                failed = True
-                continue
-
-            # Wait for terminal status if required
-            if wait_for_terminal:
-                # Step-level timeout overrides plan-level
-                step_cfg = config.get("steps", [])
-                step_idx = step_row["step_order"]
-                step_timeout = plan_timeout
-                if step_idx < len(step_cfg):
-                    step_timeout = step_cfg[step_idx].get("wait_timeout_seconds", plan_timeout)
-
-                step_status, is_timeout = self._wait_for_job_terminal(
-                    job_result.ingestion_job_id,
-                    timeout=step_timeout,
-                    poll_interval=plan_poll_interval,
-                )
-                job_detail = self._store.get_job(job_result.ingestion_job_id)
-                step_error = job_detail.get("error") if job_detail else None
-
-                if is_timeout:
-                    timeout_msg = f"wait timeout after {step_timeout}s"
-                    self._store.update_scheduled_run_step(
-                        step_id, status="failed", error=timeout_msg,
-                        result_json=json.dumps(job_detail, ensure_ascii=False, default=str) if job_detail else None,
-                    )
-                    run_status = "failed"
-                    run_error = f"step {command_name} {timeout_msg}"
-                    failed = True
-                else:
-                    self._store.update_scheduled_run_step(
-                        step_id, status=step_status, error=step_error,
-                        result_json=json.dumps(job_detail, ensure_ascii=False, default=str) if job_detail else None,
-                    )
-                    if step_status == "failed":
-                        run_status = "failed"
-                        run_error = f"step {command_name} failed"
-                        failed = True
-                    elif step_status == "partial":
-                        if run_status == "succeeded":
-                            run_status = "partial"
-            else:
-                # Fire-and-forget: mark succeeded once submitted
-                self._store.update_scheduled_run_step(step_id, status="succeeded")
-
-        # Compute next_run_at: only for scheduler-triggered runs on daily plans
-        next_run_at = None
-        if source == "scheduler" and plan["schedule_type"] == "daily" and plan["schedule_time"]:
-            next_run_at = self._compute_next_daily_run(plan)
-        elif source != "scheduler" and plan["schedule_type"] == "daily" and plan["schedule_time"]:
-            # Manual run: only fill next_run_at if it's currently empty
-            current_plan = self._store.get_scheduled_plan(plan_name)
-            if current_plan and not current_plan.get("next_run_at"):
-                next_run_at = self._compute_next_daily_run(plan)
-
-        # Finalize run
-        self._store.update_scheduled_run(run_id, status=run_status, error=run_error)
-        self._store.update_plan_last_run(plan_name, run_id=run_id, status=run_status, next_run_at=next_run_at)
-
-        logger.info("plan %s run %s completed: %s (source=%s)", plan_name, run_id, run_status, source)
+        execute_plan_run(self, run_id, plan_name, source)
 
     def _compute_next_daily_run(self, plan: dict[str, Any]) -> str:
         """Compute the next daily run time for a plan.

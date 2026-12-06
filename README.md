@@ -129,7 +129,7 @@ src/datahub/
   app.py                  # FastAPI app factory + lifespan-managed background threads
   settings.py             # environment-backed settings
   core/                   # plugin loading, registry, trigger runtime, fanout scheduler, time_utils
-    services/             # job_service/job_types (submit/retry), collection_plan_service/plan_types (scheduled plans)
+    services/             # job_service/job_types/child_retry, collection_plan_service/plan_executor/plan_types
   ingestion/              # TableBatch v1 models, validation, idempotency, service
   storage/                # SQLite DDL, migrations, metadata tables, write modes, fanout/schedule/auth mixins
   api/                    # health, metadata, ingestion, admin, ops, schedules, query routes
