@@ -131,7 +131,7 @@ src/datahub/
   core/                   # plugin loading, registry, trigger runtime, fanout scheduler, time_utils
     services/             # job_service (submit/retry), collection_plan_service (scheduled plans)
   ingestion/              # TableBatch v1 models, validation, idempotency, service
-  storage/                # SQLite DDL, migrations, metadata tables, write modes
+  storage/                # SQLite DDL, migrations, metadata tables, write modes, fanout/schedule/auth mixins
   api/                    # health, metadata, ingestion, admin, ops, schedules, query routes
 
 plugins/
@@ -166,6 +166,7 @@ tests/
 - `GET /ingestion/v1/jobs/summary` — Job 状态统计摘要（admin）
 - `GET /ingestion/v1/jobs/{id}` — Job 详情（admin）
 - `GET /ingestion/v1/jobs/{id}/children` — 子任务列表（admin）
+- `GET /ingestion/v1/fanout-runs` — fan-out run 列表（admin）
 - `GET /ingestion/v1/jobs/{id}/fanout` — fan-out 详情（admin）
 - `POST /ingestion/v1/jobs/{id}/retry` — 原地重试失败 job（复用同一 job_id，ingestion）
 - `POST /ingestion/v1/jobs/{id}/retry-failed-children` — 重试 fan-out 失败子任务（ingestion）
@@ -177,7 +178,7 @@ tests/
 - `PUT /admin/schedules/plans/{name}/enabled` — 启用/停用计划（admin，body `{"enabled": true}`）
 - `POST /admin/schedules/plans/{name}/run` — 手动触发计划（admin）
 - `GET /admin/schedules/runs` / `GET /admin/schedules/runs/{id}`（admin）
-- `GET /ops` — Admin UI（Commands / Jobs / Fan-out / Schedules / Tables）
+- `GET /ops` — Admin UI（Commands / Jobs / Fan-out / Schedules / Tables；API key 仅存于 sessionStorage）
 - `GET /api/v1/ops/table-stats?table=<registered_table>` — 业务表行数统计（admin）
 - Dynamic query routes from plugin `query_routes`（query，支持 `limit` 1..max_limit、`offset`，返回 `{items,total,limit,offset}`）
 

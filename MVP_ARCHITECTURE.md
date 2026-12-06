@@ -417,6 +417,8 @@ core/ingestion 不理解 DCP，只理解 TableBatch v1。
 
 ### 4.6 storage
 
+`DataHubStore` 按职责拆为 `sqlite.py`（连接/schema/job/message/query）、`fanout_store.py`、`schedule_store.py`、`auth_store.py` 四个 mixin，避免单文件继续膨胀。
+
 职责：
 
 ```text
@@ -453,7 +455,7 @@ MVP 查询 API 只查询已落库数据，不实时反向调用 downloader，也
 ```text
 1. GET /health、GET /health/ready（公开）。
 2. GET /metadata、GET /plugins、GET /schemas、GET /schemas/{table_name}（query scope）。
-3. GET /ingestion/v1/jobs、/jobs/summary、/jobs/{id}、/jobs/{id}/children、/jobs/{id}/fanout（admin scope）。
+3. GET /ingestion/v1/jobs、/jobs/summary、/jobs/{id}、/jobs/{id}/children、/jobs/{id}/fanout、/fanout-runs（admin scope）。
 4. GET /ingestion/v1/messages、/messages/{message_id}、/table-writes（admin scope）。
 5. POST /admin/api-keys、GET /admin/api-keys、DELETE /admin/api-keys/{key_id}（admin scope）。
 6. GET /admin/schedules/plans、/plans/{name}、/runs、/runs/{id}（admin scope）。
@@ -1295,7 +1297,10 @@ DataCollectorHub/
 │       │   └── idempotency.py
 │       │
 │       ├── storage/
-│       │   ├── sqlite.py
+│       │   ├── sqlite.py          # connection/schema/job/message/query
+│       │   ├── fanout_store.py    # fan-out run/item storage mixin
+│       │   ├── schedule_store.py  # scheduled plan/run storage mixin
+│       │   ├── auth_store.py      # API key storage mixin
 │       │   ├── ddl.py
 │       │   └── writer.py
 │       │

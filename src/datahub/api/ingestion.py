@@ -186,6 +186,10 @@ def build_ingestion_router(
         children = store.list_child_jobs(parent_job_id)
         return {"parent_job_id": parent_job_id, "total": len(children), "items": children}
 
+    @router.get("/ingestion/v1/fanout-runs", dependencies=[Depends(require_scope(store, "admin"))])
+    def list_fanout_runs(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        return {"items": store.list_fanout_runs(limit)}
+
     @router.get("/ingestion/v1/jobs/{parent_job_id}/fanout", dependencies=[Depends(require_scope(store, "admin"))])
     def get_fanout_detail(parent_job_id: str) -> dict[str, Any]:
         """Get fanout run detail with items and child job info."""

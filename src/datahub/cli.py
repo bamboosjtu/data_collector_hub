@@ -36,8 +36,8 @@ def _api(method: str, path: str, *, body: dict | None = None, base: str = DEFAUL
         detail = e.read().decode()
         try:
             detail = json.loads(detail)
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            pass  # keep the raw error text when the server returns non-JSON
         print(f"HTTP {e.code}: {detail}", file=sys.stderr)
         sys.exit(1)
 

@@ -228,14 +228,14 @@ select{height:30px}
 
 <script>
 const API = '';
-const KEY = localStorage.getItem('datahub_api_key') || '';
+const KEY = sessionStorage.getItem('datahub_api_key') || '';
 const headers = {'Content-Type': 'application/json'};
 if (KEY) headers['X-API-Key'] = KEY;
 
 if (!KEY) {
   document.addEventListener('DOMContentLoaded', function() {
     const key = prompt('Enter API Key (X-API-Key):');
-    if (key) { localStorage.setItem('datahub_api_key', key); location.reload(); }
+    if (key) { sessionStorage.setItem('datahub_api_key', key); location.reload(); }
   });
 } else {
   document.addEventListener('DOMContentLoaded', function() {
@@ -664,26 +664,26 @@ async function retryJob(jobId, cmd) {
 
 // ========== Fan-out ==========
 async function loadFanout() {
-  const r = await fetch(API+'/ingestion/v1/jobs?limit=200', {headers});
+  const r = await fetch(API+'/ingestion/v1/fanout-runs?limit=100', {headers});
   const data = await r.json();
-  const parents = (data.items||[]).filter(j => j.parent_job_id === null && j.status !== 'triggering');
+  const runs = data.items || [];
 
   // Summary
   const se = document.getElementById('fanout-summary');
-  const counts = {total:parents.length, running:0, partial:0, failed:0, succeeded:0};
-  parents.forEach(j => { if(j.status==='running') counts.running++; if(j.status==='partial') counts.partial++; if(j.status==='failed') counts.failed++; if(j.status==='succeeded') counts.succeeded++; });
-  se.innerHTML = summaryCard('Parents',counts.total,'sv-primary') + summaryCard('Running',counts.running,'sv-warning') + summaryCard('Partial',counts.partial,'sv-warning') + summaryCard('Failed',counts.failed,'sv-danger') + summaryCard('Succeeded',counts.succeeded,'sv-success');
+  const counts = {total:runs.length, running:0, partial:0, failed:0, succeeded:0};
+  runs.forEach(j => { if(j.status==='running') counts.running++; if(j.status==='partial') counts.partial++; if(j.status==='failed') counts.failed++; if(j.status==='succeeded') counts.succeeded++; });
+  se.innerHTML = summaryCard('Runs',counts.total,'sv-primary') + summaryCard('Running',counts.running,'sv-warning') + summaryCard('Partial',counts.partial,'sv-warning') + summaryCard('Failed',counts.failed,'sv-danger') + summaryCard('Succeeded',counts.succeeded,'sv-success');
 
   const el = document.getElementById('fanout-list');
-  let html = '<div class="table-wrap"><table class="data-table" style="min-width:800px"><tr><th>Parent Job ID</th><th>Command</th><th>Status</th><th>Source</th><th>Created</th><th>Action</th></tr>';
-  for (const j of parents.slice(0, 30)) {
+  let html = '<div class="table-wrap"><table class="data-table" style="min-width:800px"><tr><th>Parent Job ID</th><th>Command</th><th>Status</th><th>Total</th><th>Created</th><th>Action</th></tr>';
+  for (const j of runs.slice(0, 50)) {
     html += '<tr>'
-      +'<td class="mono"><span class="link text-ellipsis" title="'+esc(j.ingestion_job_id)+'" onclick="showFanoutDetail('+jsArg(j.ingestion_job_id)+')">'+esc(shortId(j.ingestion_job_id))+'</span></td>'
-      +'<td><span class="text-ellipsis" title="'+esc(j.trigger_key||'')+'">'+esc(j.trigger_key||'-')+'</span></td>'
+      +'<td class="mono"><span class="link text-ellipsis" title="'+esc(j.parent_job_id)+'" onclick="showFanoutDetail('+jsArg(j.parent_job_id)+')">'+esc(shortId(j.parent_job_id))+'</span></td>'
+      +'<td><span class="text-ellipsis" title="'+esc(j.parent_command||'')+'">'+esc(j.parent_command||'-')+'</span></td>'
       +'<td>'+statusBadge(j.status)+'</td>'
-      +'<td>'+sourceBadge(j.source)+'</td>'
+      +'<td>'+esc(j.total)+'</td>'
       +'<td>'+esc(fmtTime(j.created_at))+'</td>'
-      +'<td><button onclick="showFanoutDetail('+jsArg(j.ingestion_job_id)+')" title="View fan-out details">Details</button></td>'
+      +'<td><button onclick="showFanoutDetail('+jsArg(j.parent_job_id)+')" title="View fan-out details">Details</button></td>'
       +'</tr>';
   }
   html += '</table></div>';

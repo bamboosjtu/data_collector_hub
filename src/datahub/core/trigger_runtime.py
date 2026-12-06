@@ -36,6 +36,7 @@ class ExternalSyncClient:
         try:
             return self._json(f"/sync/jobs/{producer_job_id}", "GET")
         except Exception:
+            # Polling treats an unreachable producer as "no update" and retries next tick.
             return None
 
     def _json(self, path: str, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:

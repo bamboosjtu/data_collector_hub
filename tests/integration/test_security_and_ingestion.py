@@ -130,6 +130,12 @@ class TestPlanEnableAPI:
 
 
 class TestOpsAndQuerySecurity:
+    def test_fanout_runs_endpoint(self, app_client):
+        _app, client = app_client
+        resp = client.get("/ingestion/v1/fanout-runs", headers=_auth())
+        assert resp.status_code == 200
+        assert resp.json() == {"items": []}
+
     def test_table_stats_rejects_unregistered_table(self, app_client):
         _app, client = app_client
         resp = client.get("/api/v1/ops/table-stats", params={"table": "api_keys"}, headers=_auth())

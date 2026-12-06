@@ -98,7 +98,7 @@ def run_handler_async(handler, ctx: dict[str, Any]) -> None:
                 if store and parent_job_id:
                     store.mark_job(parent_job_id, status="failed", error=str(exc))
             except Exception:
-                pass
+                logger.exception("failed to mark plugin_handler job failed")
 
     thread = threading.Thread(target=_run, daemon=True, name=f"plugin-handler-{ctx.get('ingestion_job_id', 'unknown')}")
     thread.start()
