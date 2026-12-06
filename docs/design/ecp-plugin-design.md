@@ -66,7 +66,7 @@
 1. **它是 CLI，不是 job/状态模型**：退出码、stdout、CSV 台账无法直接映射到 `ingestion_jobs`、`fanout_items`、失败重试。
 2. **它把附件 PDF 直接落盘**，没有内容寻址、去重、元数据表、保留期，也没有和 DataHub 的 artifact 生命周期关联。
 3. **它只处理“公告→附件文件”**，不产出 TableBatch；附件里的表格没有被结构化。
-4. **它把“HTML 正文”压成文本**，丢失了表格列边界，无法满足 canonical schema。
+4. 原脚本把“HTML 正文”压成文本；本次改造已改为只从 PDF 抽取表格 CSV，HTML-only 公告记 `no_attachment`。
 5. **它没有 canonical schema 和列映射**；同一批中标结果公告的 PDF 表头可能不同。
 6. **它没有多租户/插件边界**：ECP URL、栏目 ID、空 zip 规则应留在插件，不能进 core。
 7. 2026-12 改造已补“最近 N 天列表发现 + 标题+日期命名”，但这仍是 CLI 能力，不等同于 DataHub 插件/job。
@@ -84,8 +84,10 @@
 | 定时调度 | CLI 脚本，无 job/scheduler/插件 | **不满足** |
 | 单条公告下载 zip 附件 | `resolve_target` + `fetch_zip` + `extract_members` 可用 | 满足 |
 | 附件重命名为“标题+日期” | `attachment_stem()` 输出 `标题 _YYYY-MM-DD`；样例已验证 | 满足 |
+| PDF 表格转 CSV | `pdfplumber` 抽取表格，输出 `<标题 _日期>.csv`；多表用 `_p{p}_t{t}.csv` | 本次已实现 |
+| 非表格内容 | 不写 `.txt`，只保留表格 CSV | 满足 |
 | 每条公告一个 PDF | 解压全部成员；单 PDF 正常，多 PDF 用 `_1`/`_2` | 部分满足 |
-| 无附件时的行为 | 默认写 `.txt`；`--require-attachment` 记 `no_attachment` 并跳过后续重试 | 可用，需按场景选择 |
+| 无附件时的行为 | 记 `no_attachment`，不写伪 PDF/文本，后续跳过 | 满足 |
 | 断点续跑 | CSV 台账 + 文件存在性检查 | 满足（CLI 范围） |
 | 限速/重试 | 1.2s + jitter、2 次重试 | 满足 |
 | DataHub 入库/可查询 | 只落文件 + manifest/CSV，没有 TableBatch/业务表 | **不满足** |
@@ -234,7 +236,7 @@ ecp_attachment(
 3. 长度上限按平台调整（Windows 建议总路径 < 240 字符）；截断时保留日期后缀，不要把 `_YYYY-MM-DD.pdf` 截掉。
 4. 同名冲突：优先加 notice_id 后缀（`标题 _2026-12-05_<notice_id>.pdf`），不要用无序 `_2` 破坏可追溯性。
 5. 一个 zip 内有多个 PDF：默认按 `标题 _日期_1.pdf`、`_2.pdf` 命名并记录 `member_name`；如果业务确认每公告只有一个 PDF，可在配置中要求“只接受单 PDF，多 PDF 进人工复核”。
-6. 无附件/HTML-only：不生成伪 `.pdf`；默认另存 `.txt` 作为辅助证据，`--require-attachment` 模式下记录终态 `no_attachment` 并跳过后续重试。
+6. 无附件/HTML-only：不生成伪 `.pdf`，也不写 `.txt`；记录终态 `no_attachment` 并跳过后续重试。
 7. `.sig`、目录、空成员跳过；文件名/路径不得来自 zip 内路径（避免路径穿越），只使用标题+日期+序号。
 
 ### 4.4 保存哪些、不保存哪些
@@ -268,6 +270,8 @@ L3 canonical 层：映射后的 ecp_bid_result 等业务表（可查询）
 
 ### 5.2 分阶段抽取策略
 
+当前脚本已实现的最小版本：PDF → `pdfplumber.extract_tables()` → 清洗空行/空列 → 表头识别（auto/first-row/none）→ 同表头连续页合并 → UTF-8 BOM CSV。HTML-only 公告不产出 CSV。
+
 ```text
 附件类型识别
   ├─ PDF（文本型）  -> pdfplumber 抽表格/文本
@@ -294,6 +298,7 @@ L3 canonical 层：映射后的 ecp_bid_result 等业务表（可查询）
 - 解析使用独立线程/进程池；DataHub 主线程只做调度。
 - 同一附件 sha256 + extractor 版本 + 参数生成 `extraction_hash`，重复任务直接复用结果。
 - 表格快照可以存为 artifact JSON（`headers`, `rows`, `page`, `table_index`），不要塞进 `unknown_fields`；业务表只存映射后的列 + `unknown_fields`。
+- 当前脚本用 `pdfplumber`；项目可选依赖为 `ecp` extra（`uv sync --extra ecp`），也可直接 `pip install pdfplumber`。CSV 使用 UTF-8 BOM，便于 Excel 打开；非表格文本不落盘。
 
 ---
 
