@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,9 +12,8 @@ from src.datahub.storage.sqlite import DataHubStore
 
 
 @pytest.fixture
-def db_path():
-    d = tempfile.mkdtemp()
-    return Path(d) / "test_p52.db"
+def db_path(tmp_path):
+    return tmp_path / "test_p52.db"
 
 
 @pytest.fixture

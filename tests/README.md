@@ -6,9 +6,12 @@ DataCollectorHub MVP 的维护测试面为 `unit` 和 `integration`。旧 `e2e/p
 
 ```text
 tests/
+  conftest.py   # 会话级临时目录清理
   unit/         # 纯逻辑 + 轻量 SQLite/TestClient + 插件静态资产校验
   integration/  # SQLite/Store/API 运行时边界测试，不依赖 downloader-dcp 服务
 ```
+
+需要落盘的测试数据库使用系统临时目录（`tmp_path` / `tempfile.mkdtemp`），不写入仓库；文件读写显式 `encoding="utf-8"`。
 
 ## 运行方式
 

@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import tempfile
 from unittest.mock import MagicMock
 
 from plugins.dcp.fan_out import (
@@ -437,13 +438,10 @@ def _make_real_store(test_name: str):
         datasets={"test_dataset"},
         raw={"version": 1, "tables": {"test_table": {}}},
     )
-    # Use project-local temp dir to avoid Windows permission issues with system temp
+    # Keep test databases out of the repository (system temp dir).
     from pathlib import Path
-    db_dir = Path(__file__).resolve().parents[1] / ".tmp_test" / test_name
-    db_dir.mkdir(parents=True, exist_ok=True)
+    db_dir = Path(tempfile.mkdtemp(prefix=f"datahub-{test_name}-"))
     db_path = db_dir / "fanout.sqlite"
-    if db_path.exists():
-        db_path.unlink()
     store = DataHubStore(db_path, registry)
     store.init_schema(dev_mode=True)
     return store

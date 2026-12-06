@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -16,8 +17,8 @@ from src.datahub.core.trigger_runtime import (
 )
 from src.datahub.storage.sqlite import DataHubStore
 
-# Use project-local temp dir to avoid Windows permission issues with system temp
-_TMP_BASE = Path(__file__).resolve().parents[1] / ".tmp_test"
+# Keep test databases out of the repository (system temp dir).
+_TMP_BASE = Path(tempfile.mkdtemp(prefix="datahub-tests-"))
 
 
 def _make_registry() -> SchemaRegistry:

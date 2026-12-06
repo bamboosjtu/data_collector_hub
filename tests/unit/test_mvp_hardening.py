@@ -148,7 +148,7 @@ class TestBackupSqlite:
 
         result = subprocess.run(
             [sys.executable, str(PROJECT_ROOT / "scripts" / "backup_sqlite.py"), "--db", str(db_path)],
-            capture_output=True, text=True, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(PROJECT_ROOT),
         )
         assert result.returncode == 0, f"backup failed: {result.stderr}"
         backup_path = result.stdout.strip()
@@ -166,7 +166,7 @@ class TestBackupSqlite:
         tmpdir = tempfile.mkdtemp()
         result = subprocess.run(
             [sys.executable, str(PROJECT_ROOT / "scripts" / "backup_sqlite.py"), "--db", str(Path(tmpdir) / "nonexistent.db")],
-            capture_output=True, text=True, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(PROJECT_ROOT),
         )
         assert result.returncode != 0
 
@@ -184,7 +184,7 @@ class TestMvpCheckEnv:
         env["DATAHUB_DEV_MODE"] = "0"
         result = subprocess.run(
             [sys.executable, str(PROJECT_ROOT / "scripts" / "mvp_check_env.py")],
-            capture_output=True, text=True, env=env, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=str(PROJECT_ROOT),
         )
         assert result.returncode != 0
         assert "FAIL" in result.stdout
@@ -195,7 +195,7 @@ class TestMvpCheckEnv:
         env["DATAHUB_DEV_MODE"] = "1"
         result = subprocess.run(
             [sys.executable, str(PROJECT_ROOT / "scripts" / "mvp_check_env.py")],
-            capture_output=True, text=True, env=env, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=str(PROJECT_ROOT),
         )
         assert result.returncode == 0
         assert "WARN" in result.stdout

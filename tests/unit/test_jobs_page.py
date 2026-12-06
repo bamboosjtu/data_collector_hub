@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from src.datahub.core.plugin_loader import load_all_plugins
@@ -14,9 +11,8 @@ from src.datahub.storage.sqlite import DataHubStore
 
 
 @pytest.fixture
-def store():
-    d = tempfile.mkdtemp()
-    db_path = str(Path(d) / "test_p54.db")
+def store(tmp_path):
+    db_path = tmp_path / "test_p54.db"
     plugins = load_all_plugins(Settings.plugin_dir)
     registry = load_registry_from_plugins(plugins)
     s = DataHubStore(db_path, registry)

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import time
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -54,8 +52,8 @@ def _plan(
 
 
 @pytest.fixture
-def db_path():
-    return Path(tempfile.mkdtemp()) / "test_collection_plan.db"
+def db_path(tmp_path):
+    return tmp_path / "test_collection_plan.db"
 
 
 @pytest.fixture
