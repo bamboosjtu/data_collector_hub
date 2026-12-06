@@ -1,10 +1,14 @@
-"""Static consistency checks for the DCP plugin assets (UTF-8 on all platforms)."""
+"""Static consistency checks and manifest validation for plugin assets."""
 
 from __future__ import annotations
 
+import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
+
+from src.datahub.core.plugin_loader import load_plugin
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins"
 
@@ -35,3 +39,60 @@ class TestDcpPluginAssets:
         keywords = set(plugin.get("transient_error_keywords", []))
         assert "dcp_client_expired" in keywords
         assert "slot_unavailable" in keywords
+
+
+def _write_manifest(tmp_path: Path, manifest: str) -> Path:
+    (tmp_path / "plugin.yaml").write_text(textwrap.dedent(manifest), encoding="utf-8")
+    return tmp_path
+
+
+class TestManifestValidation:
+    def test_unknown_top_level_key_is_rejected(self, tmp_path):
+        _write_manifest(tmp_path, """
+            name: p
+            version: 1
+            connector: {type: downloader_sync}
+            unexpected: true
+        """)
+        with pytest.raises(ValueError, match="unknown plugin.yaml top-level"):
+            load_plugin(tmp_path)
+
+    def test_downloader_command_requires_job_type(self, tmp_path):
+        _write_manifest(tmp_path, """
+            name: p
+            version: 1
+            connector: {type: downloader_sync}
+            commands:
+              - name: c
+                trigger: {type: downloader_sync}
+        """)
+        with pytest.raises(ValueError, match="requires job_type"):
+            load_plugin(tmp_path)
+
+    def test_route_limits_are_validated(self, tmp_path):
+        _write_manifest(tmp_path, """
+            name: p
+            version: 1
+            connector: {type: downloader_sync}
+            query_routes:
+              - path: /api/v1/x
+                table: t
+                default_limit: 100
+                max_limit: 10
+        """)
+        with pytest.raises(ValueError, match="cannot exceed max_limit"):
+            load_plugin(tmp_path)
+
+    def test_plan_requires_steps(self, tmp_path):
+        _write_manifest(tmp_path, """
+            name: p
+            version: 1
+            connector: {type: downloader_sync}
+            plans:
+              - name: daily
+                schedule_type: daily
+                schedule_time: "02:00"
+                steps: []
+        """)
+        with pytest.raises(ValueError, match="at least one step"):
+            load_plugin(tmp_path)

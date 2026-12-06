@@ -200,7 +200,7 @@ tests/
 - SQLite 单写者；fan-out 并发受 `max_concurrency` 和 `cooldown_seconds` 共同控制
 - 回调认证为强制模式；downloader-dcp 必须发送 `X-API-Key`（推荐在其全局 sink header 中配置）
 - fanout scheduler 始终运行（当有 connector 时），无独立开关
-- 采集计划默认关闭，需手动启用
+- 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次
 - 查询路由只支持等值过滤和 limit/offset 分页，不支持复杂排序/全文检索
 
 ## Scripts

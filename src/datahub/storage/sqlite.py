@@ -843,6 +843,36 @@ class DataHubStore:
                 (run_id, plan_name, trigger_source, status, now, now, now),
             )
 
+    def create_scheduled_run_if_no_running(
+        self,
+        *,
+        run_id: str,
+        plan_name: str,
+        trigger_source: str,
+    ) -> bool:
+        """Atomically create a running run unless one already exists for the plan."""
+        now = datahub_now_text()
+        with closing(self.connect()) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT 1 FROM scheduled_runs WHERE plan_name = ? AND status = 'running' LIMIT 1",
+                    (plan_name,),
+                ).fetchone()
+                if existing:
+                    conn.rollback()
+                    return False
+                conn.execute(
+                    """INSERT INTO scheduled_runs(run_id, plan_name, trigger_source, status, started_at, created_at, updated_at)
+                       VALUES (?, ?, ?, 'running', ?, ?, ?)""",
+                    (run_id, plan_name, trigger_source, now, now, now),
+                )
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
+
     def update_scheduled_run(
         self,
         run_id: str,

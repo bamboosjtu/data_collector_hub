@@ -507,6 +507,8 @@ plugins/{plugin_id}/
 9. query_routes
 ```
 
+加载时执行严格 manifest 校验：拒绝未知顶层/命令/路由/计划字段；`downloader_sync` 必须声明 `job_type`，`plugin_handler` 必须声明 `module:function`；`default_limit` 不得大于 `max_limit`；计划必须至少有一个步骤。单个插件加载失败会带目录名抛出 `PluginLoadError`，不会静默跳过。
+
 示例：
 
 ```yaml

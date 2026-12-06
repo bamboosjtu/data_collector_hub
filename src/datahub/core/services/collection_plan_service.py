@@ -170,14 +170,17 @@ class CollectionPlanService:
         if not steps:
             raise CollectionPlanError("plan_empty", f"plan {plan_name} has no steps")
 
-        # Create run
+        # Create run atomically (guards against concurrent run-now requests).
         run_id = f"run_{plan_name}_{uuid4().hex[:12]}"
-        self._store.create_scheduled_run(
+        if not self._store.create_scheduled_run_if_no_running(
             run_id=run_id,
             plan_name=plan_name,
             trigger_source=source,
-            status="running",
-        )
+        ):
+            raise CollectionPlanError(
+                "plan_already_running",
+                f"plan {plan_name} already has a running run",
+            )
 
         # Create step records with resolved params
         for idx, step_cfg in enumerate(steps):

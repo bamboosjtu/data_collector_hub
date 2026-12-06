@@ -129,6 +129,17 @@ class TestSeedPlans:
         assert store.get_scheduled_plan("enabled_plan")["enabled"] == 1
 
 
+class TestAtomicRunCreation:
+    def test_second_running_run_is_rejected(self, store):
+        assert store.create_scheduled_run_if_no_running(
+            run_id="run_1", plan_name="p", trigger_source="api"
+        ) is True
+        assert store.create_scheduled_run_if_no_running(
+            run_id="run_2", plan_name="p", trigger_source="api"
+        ) is False
+        assert len(store.list_scheduled_runs("p")) == 1
+
+
 class TestRunPlanNow:
     def test_returns_immediately_and_creates_steps(self, plan_service, store):
         plan_service.seed_default_plans()

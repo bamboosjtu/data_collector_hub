@@ -20,13 +20,52 @@ from .specs import (
 
 logger = logging.getLogger(__name__)
 
+_TOP_LEVEL_KEYS = frozenset({
+    "name", "version", "display", "connector", "commands", "normalizers",
+    "plans", "transient_error_keywords", "scope_mappings", "query_routes",
+})
+_COMMAND_KEYS = frozenset({
+    "name", "job_type", "description", "required_params", "trigger", "enabled",
+    "max_concurrency", "max_concurrency_limit", "cooldown_seconds",
+})
+_TRIGGER_KEYS = frozenset({"type", "job_type", "handler"})
+_ROUTE_KEYS = frozenset({"path", "table", "path_filters", "query_filters", "default_limit", "max_limit"})
+_NORMALIZER_KEYS = frozenset({"source_table", "targets", "handler"})
+_PLAN_KEYS = frozenset({
+    "name", "description", "schedule_type", "schedule_time", "timezone", "enabled",
+    "wait_timeout_seconds", "poll_interval_seconds", "steps",
+})
+_SCOPE_KEYS = frozenset({"table", "map"})
+_CONNECTOR_KEYS = frozenset({"type", "base_url", "timeout_seconds"})
+_DISPLAY_KEYS = frozenset({"label", "description"})
+
+
+class PluginLoadError(ValueError):
+    """Raised when a plugin directory cannot be loaded."""
+
+
+def _reject_unknown(item: dict, allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(item) - allowed)
+    if unknown:
+        raise ValueError(f"unknown {where} keys: {', '.join(unknown)}")
+
+
+def _require_mapping(value: Any, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{where} must be a mapping")
+    return value
+
 
 def load_plugin(plugin_dir: Path) -> PluginSpec:
     config_path = plugin_dir / "plugin.yaml"
     payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(payload, dict):
+        raise ValueError(f"{config_path} must contain a YAML mapping")
+    _reject_unknown(payload, _TOP_LEVEL_KEYS, "plugin.yaml top-level")
+    _validate_manifest(payload)
 
-    display_payload = payload.get("display") or {}
-    connector_payload = payload.get("connector") or {}
+    display_payload = _require_mapping(payload.get("display") or {}, "display")
+    connector_payload = _require_mapping(payload.get("connector") or {}, "connector")
 
     plugin = PluginSpec(
         name=str(payload.get("name", plugin_dir.name)),
@@ -57,7 +96,22 @@ def load_plugin(plugin_dir: Path) -> PluginSpec:
 def load_all_plugins(plugins_dir: Path) -> list[PluginSpec]:
     if not plugins_dir.is_dir():
         return []
-    return [load_plugin(item) for item in sorted(plugins_dir.iterdir()) if item.is_dir() and (item / "plugin.yaml").exists()]
+    plugins: list[PluginSpec] = []
+    seen: dict[str, Path] = {}
+    for item in sorted(plugins_dir.iterdir()):
+        if not item.is_dir() or not (item / "plugin.yaml").exists():
+            continue
+        try:
+            plugin = load_plugin(item)
+        except Exception as exc:
+            raise PluginLoadError(f"failed to load plugin directory {item.name}: {exc}") from exc
+        if plugin.name in seen:
+            raise PluginLoadError(
+                f"duplicate plugin name {plugin.name!r} in {seen[plugin.name].name} and {item.name}"
+            )
+        seen[plugin.name] = item
+        plugins.append(plugin)
+    return plugins
 
 
 def build_scope_map(plugins: list[PluginSpec]) -> dict[str, dict[str, str]]:
@@ -119,6 +173,117 @@ def load_normalizer_handler(plugin: PluginSpec, normalizer: NormalizerSpec) -> A
     if handler is None:
         raise AttributeError(f"module '{full_module}' has no function '{func_name}'")
     return handler
+
+
+def _validate_manifest(payload: dict[str, Any]) -> None:
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("plugin.yaml requires a non-empty name")
+    version = payload.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError("plugin.yaml version must be a positive integer")
+
+    display = _require_mapping(payload.get("display") or {}, "display")
+    _reject_unknown(display, _DISPLAY_KEYS, "display")
+    connector = _require_mapping(payload.get("connector") or {}, "connector")
+    _reject_unknown(connector, _CONNECTOR_KEYS, "connector")
+    connector_type = connector.get("type")
+    if not isinstance(connector_type, str) or not connector_type.strip():
+        raise ValueError("connector.type must be a non-empty string")
+    timeout = connector.get("timeout_seconds", 30)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        raise ValueError("connector.timeout_seconds must be a positive integer")
+
+    for item in payload.get("commands") or []:
+        item = _require_mapping(item, "command")
+        _reject_unknown(item, _COMMAND_KEYS, "command")
+        if not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError("command.name must be a non-empty string")
+        required = item.get("required_params") or []
+        if not isinstance(required, list) or not all(isinstance(param, str) for param in required):
+            raise ValueError(f"command {item['name']} required_params must be a list of strings")
+        trigger = _require_mapping(item.get("trigger") or {}, f"command {item['name']} trigger")
+        _reject_unknown(trigger, _TRIGGER_KEYS, f"command {item['name']} trigger")
+        trigger_type = trigger.get("type", "downloader_sync")
+        if trigger_type not in {"downloader_sync", "plugin_handler"}:
+            raise ValueError(f"command {item['name']} has unsupported trigger type: {trigger_type}")
+        if trigger_type == "downloader_sync" and not trigger.get("job_type"):
+            raise ValueError(f"command {item['name']} downloader_sync trigger requires job_type")
+        if trigger_type == "plugin_handler":
+            handler = trigger.get("handler")
+            if not isinstance(handler, str) or ":" not in handler:
+                raise ValueError(f"command {item['name']} plugin_handler trigger requires module:function handler")
+        for field in ("max_concurrency", "max_concurrency_limit"):
+            value = item.get(field)
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+                raise ValueError(f"command {item['name']} {field} must be a positive integer")
+        cooldown = item.get("cooldown_seconds")
+        if cooldown is not None and (not isinstance(cooldown, (int, float)) or cooldown < 0):
+            raise ValueError(f"command {item['name']} cooldown_seconds must be >= 0")
+
+    for item in payload.get("query_routes") or []:
+        item = _require_mapping(item, "query route")
+        _reject_unknown(item, _ROUTE_KEYS, "query route")
+        path = item.get("path")
+        if not isinstance(path, str) or not path.startswith("/") or " " in path:
+            raise ValueError(f"query route path is invalid: {path!r}")
+        if not isinstance(item.get("table"), str) or not item["table"]:
+            raise ValueError(f"query route {path} requires table")
+        for field in ("path_filters", "query_filters"):
+            mapping = item.get(field) or {}
+            if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
+                raise ValueError(f"query route {path} {field} must map column names to parameter names")
+        default_limit = item.get("default_limit", 200)
+        max_limit = item.get("max_limit", 200)
+        for label, value in (("default_limit", default_limit), ("max_limit", max_limit)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"query route {path} {label} must be a positive integer")
+        if default_limit > max_limit:
+            raise ValueError(f"query route {path} default_limit cannot exceed max_limit")
+
+    for item in payload.get("normalizers") or []:
+        item = _require_mapping(item, "normalizer")
+        _reject_unknown(item, _NORMALIZER_KEYS, "normalizer")
+        if not isinstance(item.get("source_table"), str) or not item["source_table"]:
+            raise ValueError("normalizer.source_table is required")
+        targets = item.get("targets")
+        if not isinstance(targets, list) or not targets or not all(isinstance(t, str) for t in targets):
+            raise ValueError(f"normalizer {item['source_table']} targets must be a non-empty list of strings")
+        handler = item.get("handler")
+        if not isinstance(handler, str) or ":" not in handler:
+            raise ValueError(f"normalizer {item['source_table']} handler must be module:function")
+
+    for item in payload.get("plans") or []:
+        item = _require_mapping(item, "plan")
+        _reject_unknown(item, _PLAN_KEYS, "plan")
+        if not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError("plan.name must be a non-empty string")
+        for field in ("wait_timeout_seconds", "poll_interval_seconds"):
+            value = item.get(field)
+            if value is not None and (not isinstance(value, (int, float)) or value <= 0):
+                raise ValueError(f"plan {item['name']} {field} must be > 0")
+        steps = item.get("steps")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError(f"plan {item['name']} requires at least one step")
+        for step in steps:
+            step = _require_mapping(step, f"plan {item['name']} step")
+            _reject_unknown(step, frozenset({"command", "params", "wait_for_terminal", "wait_timeout_seconds"}), "plan step")
+            if not isinstance(step.get("command"), str) or not step["command"]:
+                raise ValueError(f"plan {item['name']} step requires command")
+            if not isinstance(step.get("params", {}), dict):
+                raise ValueError(f"plan {item['name']} step params must be a mapping")
+
+    for item in payload.get("scope_mappings") or []:
+        item = _require_mapping(item, "scope mapping")
+        _reject_unknown(item, _SCOPE_KEYS, "scope mapping")
+        if not isinstance(item.get("table"), str) or not item["table"]:
+            raise ValueError("scope mapping requires table")
+        if not isinstance(item.get("map", {}), dict):
+            raise ValueError(f"scope mapping for {item['table']} map must be a mapping")
+
+    keywords = payload.get("transient_error_keywords") or []
+    if not isinstance(keywords, list) or not all(isinstance(keyword, str) for keyword in keywords):
+        raise ValueError("transient_error_keywords must be a list of strings")
 
 
 def _parse_command(item: dict[str, Any]) -> CommandSpec:
