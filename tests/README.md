@@ -44,7 +44,7 @@ Windows 下所有 YAML/文本读取显式使用 `encoding="utf-8"`；CI 同时�
 | `test_fan_out.py` | 项目域 fan-out、multi-year projectCode 去重、统计字段 |
 | `test_jobs_page.py` | Jobs 服务端分页、过滤、summary 统计 |
 | `test_mvp_hardening.py` | /health/ready、backup_sqlite、环境变量检查、smoke 验证 |
-| `test_plugin_assets.py` | plugin.yaml/tables.yaml UTF-8 静态一致性、plans/关键字声明 |
+| `test_plugin_assets.py` | plugin.yaml 严格 manifest 校验、UTF-8 静态一致性、plans/关键字声明 |
 
 ### integration/
 

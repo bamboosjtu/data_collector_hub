@@ -1251,7 +1251,7 @@ MVP 查询 API 只查询本地已入库数据。
 - Fan-out auto-retry: non-success child jobs (failed/partial/cancelled) are automatically retried in-place once; retry_count tracked via `__datahub` internal params
 - Job in-place retry: `POST /ingestion/v1/jobs/{id}/retry` reopens the same ingestion_job_id instead of creating a new job; `__datahub.retry_count` incremented, internal params stripped before sending to downloader
 - Callback endpoint: uses `asyncio.to_thread` to avoid blocking the event loop on synchronous DB writes
-- Beijing time: all timestamps use Asia/Shanghai timezone via `core/time_utils.py`
+- Timezone: default via `DATAHUB_TIMEZONE`（默认 Asia/Shanghai）；定时计划按各自 `timezone` 比较 `next_run_at`
 - Lease-based fan-out run claiming: prevents duplicate scheduler processing; stale submitting items (120s) auto-recover to pending
 - Jobs pagination: server-side pagination with limit/offset/status/source/q filters; /ops UI supports full pagination and summary stats
 

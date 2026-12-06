@@ -12,14 +12,14 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from src.datahub.core.services.job_service import JobService, JobServiceError
 from src.datahub.core.specs import PlanSpec
-from src.datahub.core.time_utils import datahub_now, datahub_now_text, datahub_today, datahub_yesterday
+from src.datahub.core.time_utils import datahub_now, datahub_today, datahub_yesterday
 from src.datahub.storage.sqlite import DataHubStore
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,9 @@ class CollectionPlanService:
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         return self._store.get_scheduled_run(run_id)
+
+    def get_run_steps(self, run_id: str) -> list[dict[str, Any]]:
+        return self._store.get_scheduled_run_steps(run_id)
 
     def list_runs(self, plan_name: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         return self._store.list_scheduled_runs(plan_name, limit)
@@ -345,7 +348,6 @@ class CollectionPlanService:
         Manual plans are skipped — they can only be triggered via run-now.
         """
         plans = self._store.list_scheduled_plans()
-        now_text = datahub_now_text()
 
         for plan in plans:
             if not plan["enabled"]:
@@ -355,7 +357,9 @@ class CollectionPlanService:
                 continue
             if not plan["next_run_at"]:
                 continue
-            if plan["next_run_at"] > now_text:
+            plan_tz = ZoneInfo(plan.get("timezone") or "Asia/Shanghai")
+            plan_now = datetime.now(plan_tz).strftime("%Y-%m-%d %H:%M:%S")
+            if plan["next_run_at"] > plan_now:
                 continue
 
             # Check for overlapping run (mark_stale_runs called inside run_plan_now)

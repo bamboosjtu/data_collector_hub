@@ -202,8 +202,12 @@ def _advance_fanout_run(
         logger.info("fanout %s: reset %d stale submitting items", parent_job_id, reset_count)
 
     # 2. Sync submitted child terminal states from ingestion_jobs
-    for item in store.list_submitted_fanout_items(parent_job_id):
-        child_job = store.get_job(item["child_job_id"])
+    submitted_items = store.list_submitted_fanout_items(parent_job_id)
+    child_jobs = store.get_jobs([item["child_job_id"] for item in submitted_items])
+    if not isinstance(child_jobs, dict):
+        child_jobs = {}
+    for item in submitted_items:
+        child_job = child_jobs.get(item["child_job_id"]) or store.get_job(item["child_job_id"])
         if child_job and child_job["status"] in _TERMINAL_STATUSES:
             failed = _is_child_failed(child_job)
             if failed:

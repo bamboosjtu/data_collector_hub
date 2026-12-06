@@ -6,10 +6,11 @@ This module provides a single source of truth for timezone-aware time operations
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-DATAHUB_TZ = ZoneInfo("Asia/Shanghai")
+DATAHUB_TZ = ZoneInfo(os.getenv("DATAHUB_TIMEZONE", "Asia/Shanghai"))
 
 
 def datahub_now() -> datetime:

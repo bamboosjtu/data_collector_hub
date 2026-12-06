@@ -152,6 +152,17 @@ class DataHubStore:
     def get_job(self, ingestion_job_id: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,))
 
+    def get_jobs(self, ingestion_job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        ids = [job_id for job_id in ingestion_job_ids if job_id]
+        if not ids:
+            return {}
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self._get_rows(
+            f"SELECT * FROM ingestion_jobs WHERE ingestion_job_id IN ({placeholders})",
+            tuple(ids),
+        )
+        return {row["ingestion_job_id"]: row for row in rows}
+
     def get_message(self, message_id: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_messages WHERE message_id = ?", (message_id,))
 

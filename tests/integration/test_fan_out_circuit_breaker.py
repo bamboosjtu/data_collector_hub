@@ -518,6 +518,20 @@ class TestFanoutStoreApis:
         assert store.get_job("parent_2")["status"] == "running"
 
 
+class TestBatchJobLookup:
+    def test_get_jobs_returns_mapping(self):
+        store = _make_real_store("fanout_batch_jobs")
+        store.create_ingestion_job(
+            ingestion_job_id="child_a", producer_job_id="prod_a", job_type="child_cmd", params={}, plugin_id="dcp"
+        )
+        store.create_ingestion_job(
+            ingestion_job_id="child_b", producer_job_id="prod_b", job_type="child_cmd", params={}, plugin_id="dcp"
+        )
+        jobs = store.get_jobs(["child_a", "child_b", "missing"])
+        assert set(jobs) == {"child_a", "child_b"}
+        assert store.get_jobs([]) == {}
+
+
 # ---------------------------------------------------------------------------
 # Transient failure detection
 # ---------------------------------------------------------------------------

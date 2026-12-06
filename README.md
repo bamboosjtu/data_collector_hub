@@ -192,6 +192,7 @@ tests/
 | `DATAHUB_DEV_MODE` | `0` | dev 模式开关；仅 `1` 时创建公开 dev key 并输出 `db_path` |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度器 tick 间隔（秒） |
+| `DATAHUB_TIMEZONE` | `Asia/Shanghai` | DataHub 默认业务时区（计划可按 plan.timezone 覆盖） |
 
 采集计划默认全部 disabled。启动后在 `/ops` 的 Schedules 页或通过 `POST /admin/schedules/plans/{name}/run` 手动触发；需要定时运行的计划请显式启用。
 

@@ -11,6 +11,7 @@
 | `DATAHUB_PLUGIN_DIR` | plugins | 否 | 插件目录 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 否 | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | 30 | 否 | 调度器 tick 间隔 |
+| `DATAHUB_TIMEZONE` | Asia/Shanghai | 否 | 默认业务时区；计划可用 plan.timezone 覆盖 |
 
 ## 2. 推荐生产默认值
 

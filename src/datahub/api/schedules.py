@@ -71,7 +71,7 @@ def build_schedules_router(
         run = plan_service.get_run(run_id)
         if not run:
             raise HTTPException(status_code=404, detail=f"run {run_id} not found")
-        steps = plan_service._store.get_scheduled_run_steps(run_id)
+        steps = plan_service.get_run_steps(run_id)
         return {**run, "steps": steps}
 
     return router
