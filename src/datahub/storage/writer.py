@@ -28,6 +28,7 @@ def write_table(
 
     inserted = 0
     updated = 0
+    discarded = 0
     now_text = datahub_now_text()
     for index, row in enumerate(rows, start=1):
         row_with_meta = dict(row)
@@ -82,7 +83,10 @@ def write_table(
                 f"INSERT OR IGNORE INTO {quote_ident(table.table_name)} ({column_sql}) VALUES ({placeholders})",
                 values,
             )
-            inserted += max(cursor.rowcount, 0)
+            if cursor.rowcount:
+                inserted += cursor.rowcount
+            else:
+                discarded += 1
         else:
             conn.execute(
                 f"INSERT INTO {quote_ident(table.table_name)} ({column_sql}) VALUES ({placeholders})",
@@ -95,6 +99,7 @@ def write_table(
         "inserted_count": inserted,
         "updated_count": updated,
         "deleted_count": deleted_count,
+        "discarded_count": discarded,
     }
 
 

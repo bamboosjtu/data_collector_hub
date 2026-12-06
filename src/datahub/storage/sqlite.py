@@ -66,6 +66,10 @@ class DataHubStore:
         if "content_hash" not in columns:
             conn.execute("ALTER TABLE ingestion_messages ADD COLUMN content_hash TEXT")
             logger.info("migrated ingestion_messages: added content_hash")
+        write_columns = {row[1] for row in conn.execute("PRAGMA table_info(table_writes)").fetchall()}
+        if "discarded_count" not in write_columns:
+            conn.execute("ALTER TABLE table_writes ADD COLUMN discarded_count INTEGER DEFAULT 0")
+            logger.info("migrated table_writes: added discarded_count")
 
     @staticmethod
     def _migrate_business_table(conn: sqlite3.Connection, table) -> None:

@@ -36,6 +36,7 @@ Windows 下所有 YAML/文本读取显式使用 `encoding="utf-8"`；CI 同时�
 | `test_validator.py` | row/scope 校验、`unknown_fields`/`extra` 溢出、空 replace_scope 快照 |
 | `test_writer_replace_scope.py` | replace_scope 删除/写入、空快照、scope 列 |
 | `test_writer_timestamps.py` | `_ingest_created_at`/`_ingest_updated_at` 与 upsert |
+| `test_writer_append.py` | append 模式重复行 discarded 统计 |
 | `test_normalizer_substation.py` | substation normalizer 输出规则 |
 | `test_normalizer_daily_meeting.py` | daily meeting 字段化、date 补全、wrapper 过滤 |
 | `test_job_service.py` | JobService 提交/重试/查询、原地 retry、`__datahub` 内部参数、API 错误映射 |

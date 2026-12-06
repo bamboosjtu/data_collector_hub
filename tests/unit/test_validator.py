@@ -96,6 +96,22 @@ class TestValidateRow:
         with pytest.raises(ValueError, match="must be integer"):
             validate_row(_table(), {"id": "1", "count": "abc"})
 
+    def test_fractional_integer_is_rejected(self):
+        with pytest.raises(ValueError, match="must be integer"):
+            validate_row(_table(), {"id": "1", "count": 1.5})
+
+    def test_boolean_is_not_an_integer(self):
+        with pytest.raises(ValueError, match="must be integer"):
+            validate_row(_table(), {"id": "1", "count": True})
+
+    def test_nan_number_is_rejected(self):
+        with pytest.raises(ValueError, match="must be finite"):
+            validate_row(_table(), {"id": "1", "amount": float("nan")})
+
+    def test_scalar_string_rejects_nested_value(self):
+        with pytest.raises(ValueError, match="must be a scalar"):
+            validate_row(_table(), {"id": "1", "name": {"nested": 1}})
+
     def test_overflow_filters_forbidden_envelope_keys(self):
         row = validate_row(_table(), {"id": "1", "raw": {"x": 1}, "payload": "x", "ok": 1})
         assert row["unknown_fields"] == {"ok": 1}

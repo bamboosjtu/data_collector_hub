@@ -85,6 +85,28 @@ class TestAuth:
         assert client.get("/metadata", headers=_auth(token)).status_code == 401
 
 
+class TestRawPayloadDTO:
+    def test_failed_message_payload_is_opt_in(self, app_client):
+        _app, client = app_client
+        bad = _batch("m_dto", "k_dto", [{"bogus": 1}])
+        resp = client.post(
+            "/ingestion/v1/table-batches",
+            headers=_auth("dev-ingestion-key"),
+            json=bad,
+        )
+        assert resp.status_code == 422
+
+        default = client.get("/ingestion/v1/messages/m_dto", headers=_auth())
+        assert default.status_code == 200
+        assert "received_payload_json" not in default.json()
+
+        with_payload = client.get(
+            "/ingestion/v1/messages/m_dto?include_payload=true",
+            headers=_auth(),
+        )
+        assert "received_payload_json" in with_payload.json()
+
+
 class TestPlanEnableAPI:
     def test_enable_and_disable_plan(self, app_client):
         _app, client = app_client

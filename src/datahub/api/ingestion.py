@@ -41,6 +41,20 @@ _ERROR_STATUS_MAP: dict[str, int] = {
 
 _MAX_BATCH_BYTES = 64 * 1024 * 1024
 
+_MESSAGE_FIELDS = (
+    "message_id", "idempotency_key", "ingestion_job_id", "downloader_job_id",
+    "collect_run_id", "dataset_key", "scope_key", "payload_hash", "content_hash",
+    "status", "table_count", "row_count", "error", "received_at", "written_at",
+    "created_at", "updated_at",
+)
+
+
+def _message_dto(row: dict[str, Any], *, include_payload: bool = False) -> dict[str, Any]:
+    dto = {field: row.get(field) for field in _MESSAGE_FIELDS}
+    if include_payload:
+        dto["received_payload_json"] = row.get("received_payload_json")
+    return dto
+
 
 def _error_status(error_code: str) -> int:
     return _ERROR_STATUS_MAP.get(error_code, 500)
@@ -236,15 +250,22 @@ def build_ingestion_router(
         return result
 
     @router.get("/ingestion/v1/messages", dependencies=[Depends(require_scope(store, "admin"))])
-    def list_messages(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
-        return {"items": store.list_messages(limit)}
+    def list_messages(
+        limit: int = Query(default=50, ge=1, le=200),
+        include_payload: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        rows = store.list_messages(limit)
+        return {"items": [_message_dto(row, include_payload=include_payload) for row in rows]}
 
     @router.get("/ingestion/v1/messages/{message_id}", dependencies=[Depends(require_scope(store, "admin"))])
-    def get_message(message_id: str) -> dict[str, Any]:
+    def get_message(
+        message_id: str,
+        include_payload: bool = Query(default=False),
+    ) -> dict[str, Any]:
         row = store.get_message(message_id)
         if not row:
             raise HTTPException(status_code=404, detail="ingestion message not found")
-        return row
+        return _message_dto(row, include_payload=include_payload)
 
     @router.get("/ingestion/v1/table-writes", dependencies=[Depends(require_scope(store, "admin"))])
     def table_writes(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:

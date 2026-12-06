@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +160,9 @@ def _parse_table(table_name: str, item: dict[str, Any]) -> TableSpec:
 def _validate_table(table: TableSpec) -> None:
     if table.write_mode not in {"upsert", "replace_scope", "append"}:
         raise ValueError(f"unknown write_mode for {table.table_name}: {table.write_mode}")
+    for column in table.columns.values():
+        if column.type not in {"string", "date", "integer", "number", "json"}:
+            raise ValueError(f"{table.table_name}.{column.name} has unknown column type: {column.type}")
     for name in table.primary_key + table.scope_column_names:
         if name not in table.columns:
             raise ValueError(f"{table.table_name} references unknown column: {name}")
@@ -224,17 +228,28 @@ def _coerce(value: Any, column_type: str, table_name: str, column_name: str) -> 
     if value is None:
         return None
     if column_type in {"string", "date"}:
+        if isinstance(value, (dict, list)):
+            raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be a scalar")
         return str(value)
     if column_type == "integer":
+        if isinstance(value, bool):
+            raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be integer")
         try:
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError
             return int(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be integer") from exc
     if column_type == "number":
+        if isinstance(value, bool):
+            raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be number")
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be number") from exc
+        if not math.isfinite(number):
+            raise ValueError(f"schema_mismatch: {table_name}.{column_name} must be finite")
+        return number
     if column_type == "json":
         return value
-    return value
+    raise ValueError(f"schema_mismatch: {table_name}.{column_name} has unknown type {column_type}")

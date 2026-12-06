@@ -170,7 +170,7 @@ tests/
 - `POST /ingestion/v1/jobs/{id}/retry` — 原地重试失败 job（复用同一 job_id，ingestion）
 - `POST /ingestion/v1/jobs/{id}/retry-failed-children` — 重试 fan-out 失败子任务（ingestion）
 - `POST /ingestion/v1/table-batches` — 入库回调（ingestion）
-- `GET /ingestion/v1/messages` / `GET /ingestion/v1/messages/{id}`（admin）
+- `GET /ingestion/v1/messages` / `GET /ingestion/v1/messages/{id}`（admin；默认不返回原始载荷，`?include_payload=true` 显式获取）
 - `GET /ingestion/v1/table-writes`（admin）
 - `POST /admin/api-keys` / `GET /admin/api-keys` / `DELETE /admin/api-keys/{key_id}`（admin）
 - `GET /admin/schedules/plans` / `GET /admin/schedules/plans/{name}`（admin）
@@ -198,6 +198,7 @@ tests/
 ## Current Limitations
 
 - SQLite 单写者；fan-out 并发受 `max_concurrency` 和 `cooldown_seconds` 共同控制
+- 成功入库后 `ingestion_messages.received_payload_json` 会被清空；失败批次保留原始载荷供 admin 排障（默认 API 不返回）
 - 回调认证为强制模式；downloader-dcp 必须发送 `X-API-Key`（推荐在其全局 sink header 中配置）
 - fanout scheduler 始终运行（当有 connector 时），无独立开关
 - 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次

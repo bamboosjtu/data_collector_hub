@@ -76,6 +76,7 @@ def create_metadata_tables(conn: sqlite3.Connection) -> None:
           inserted_count INTEGER DEFAULT 0,
           updated_count INTEGER DEFAULT 0,
           deleted_count INTEGER DEFAULT 0,
+          discarded_count INTEGER DEFAULT 0,
           error TEXT,
           started_at TEXT,
           finished_at TEXT,

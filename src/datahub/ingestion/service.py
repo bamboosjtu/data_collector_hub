@@ -74,8 +74,9 @@ class IngestionService:
                         """
                         INSERT INTO table_writes(
                           message_id, table_name, dataset_key, scope_values_json, write_mode, status,
-                          row_count, inserted_count, updated_count, deleted_count, started_at, finished_at, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?)
+                          row_count, inserted_count, updated_count, deleted_count, discarded_count,
+                          started_at, finished_at, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             payload["message_id"],
@@ -87,6 +88,7 @@ class IngestionService:
                             stats["inserted_count"],
                             stats["updated_count"],
                             stats["deleted_count"],
+                            stats["discarded_count"],
                             datahub_now_text(),
                             datahub_now_text(),
                             datahub_now_text(),
