@@ -455,7 +455,7 @@ MVP 查询 API 只查询已落库数据，不实时反向调用 downloader，也
 ```text
 1. GET /health、GET /health/ready（公开）。
 2. GET /metadata、GET /plugins、GET /schemas、GET /schemas/{table_name}（query scope）。
-3. GET /ingestion/v1/jobs、/jobs/summary、/jobs/{id}、/jobs/{id}/children、/jobs/{id}/fanout、/fanout-runs（admin scope）。
+3. GET /ingestion/v1/jobs、/jobs/summary、/jobs/{id}（`include_producer_status` 可选）、/jobs/{id}/children、/jobs/{id}/fanout、/fanout-runs（admin scope）。
 4. GET /ingestion/v1/messages、/messages/{message_id}、/table-writes（admin scope）。
 5. POST /admin/api-keys、GET /admin/api-keys、DELETE /admin/api-keys/{key_id}（admin scope）。
 6. GET /admin/schedules/plans、/plans/{name}、/runs、/runs/{id}（admin scope）。
@@ -1288,7 +1288,9 @@ DataCollectorHub/
 │       │   ├── time_utils.py
 │       │   └── services/
 │       │       ├── job_service.py
-│       │       └── collection_plan_service.py
+│       │       ├── job_types.py
+│       │       ├── collection_plan_service.py
+│       │       └── plan_types.py
 │       │
 │       ├── ingestion/
 │       │   ├── models.py

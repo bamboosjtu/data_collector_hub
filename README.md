@@ -129,7 +129,7 @@ src/datahub/
   app.py                  # FastAPI app factory + lifespan-managed background threads
   settings.py             # environment-backed settings
   core/                   # plugin loading, registry, trigger runtime, fanout scheduler, time_utils
-    services/             # job_service (submit/retry), collection_plan_service (scheduled plans)
+    services/             # job_service/job_types (submit/retry), collection_plan_service/plan_types (scheduled plans)
   ingestion/              # TableBatch v1 models, validation, idempotency, service
   storage/                # SQLite DDL, migrations, metadata tables, write modes, fanout/schedule/auth mixins
   api/                    # health, metadata, ingestion, admin, ops, schedules, query routes
@@ -164,7 +164,7 @@ tests/
 - `POST /ingestion/v1/jobs` — 触发采集（ingestion）
 - `GET /ingestion/v1/jobs` — Job 列表（分页 + 过滤，admin）
 - `GET /ingestion/v1/jobs/summary` — Job 状态统计摘要（admin）
-- `GET /ingestion/v1/jobs/{id}` — Job 详情（admin）
+- `GET /ingestion/v1/jobs/{id}` — Job 详情（admin；`?include_producer_status=true` 才返回 producer 原始状态）
 - `GET /ingestion/v1/jobs/{id}/children` — 子任务列表（admin）
 - `GET /ingestion/v1/fanout-runs` — fan-out run 列表（admin）
 - `GET /ingestion/v1/jobs/{id}/fanout` — fan-out 详情（admin）
