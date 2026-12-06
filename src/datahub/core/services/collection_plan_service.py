@@ -11,70 +11,24 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from src.datahub.core.services.job_service import JobService, JobServiceError
+from src.datahub.core.services.plan_types import (
+    CollectionPlanError,
+    StartPlanRunResult,
+    resolve_plan_params,
+)
 from src.datahub.core.specs import PlanSpec
-from src.datahub.core.time_utils import datahub_now, datahub_today, datahub_yesterday
+from src.datahub.core.time_utils import datahub_now
 from src.datahub.storage.sqlite import DataHubStore
 
 logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "cancelled"})
-
-# ---------------------------------------------------------------------------
-# Dynamic parameter resolver
-# ---------------------------------------------------------------------------
-
-# Placeholders that get resolved at plan-run time
-_DOLLAR_PLACEHOLDERS = {
-    "$today": lambda: datahub_today().isoformat(),
-    "$yesterday": lambda: datahub_yesterday().isoformat(),
-    "$current_year": lambda: str(datahub_today().year),
-}
-
-
-def resolve_plan_params(params: Any) -> Any:
-    """Recursively resolve $-placeholders in plan step params.
-
-    Supported placeholders:
-    - "$today" -> e.g. "2026-06-15"
-    - "$yesterday" -> e.g. "2026-06-14"
-    - "$current_year" -> e.g. "2026"
-
-    Only string values matching a placeholder are replaced.
-    Lists and dicts are traversed recursively.
-    """
-    if isinstance(params, str):
-        resolver = _DOLLAR_PLACEHOLDERS.get(params)
-        if resolver:
-            return resolver()
-        return params
-    if isinstance(params, list):
-        return [resolve_plan_params(item) for item in params]
-    if isinstance(params, dict):
-        return {k: resolve_plan_params(v) for k, v in params.items()}
-    return params
-
-
-class CollectionPlanError(Exception):
-    """Raised when a collection plan operation fails."""
-
-    def __init__(self, error_code: str, message: str):
-        self.error_code = error_code
-        self.message = message
-        super().__init__(message)
-
-
-@dataclass
-class StartPlanRunResult:
-    """Result of starting a plan run (returned immediately, before execution)."""
-    run_id: str
-    status: str  # always "running" at this point
 
 
 class CollectionPlanService:
