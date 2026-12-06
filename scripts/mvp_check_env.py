@@ -83,6 +83,18 @@ def check_optional() -> None:
     else:
         _warn(f"DATAHUB_PLUGIN_DIR={plugin_dir} (directory does not exist)")
 
+    timezone = os.getenv("DATAHUB_TIMEZONE")
+    if timezone is None:
+        _ok("DATAHUB_TIMEZONE=(not set, default Asia/Shanghai)")
+    else:
+        try:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(timezone)
+            _ok(f"DATAHUB_TIMEZONE={timezone}")
+        except Exception:
+            _warn(f"DATAHUB_TIMEZONE={timezone} (unknown IANA timezone)")
+
 
 def main() -> None:
     print("=== DataHub MVP Environment Check ===\n")

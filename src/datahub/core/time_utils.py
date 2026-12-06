@@ -1,7 +1,8 @@
 """DataHub timezone-aware time utilities.
 
-All business dates and timestamps in DataHub use Asia/Shanghai (Beijing time).
-This module provides a single source of truth for timezone-aware time operations.
+Business dates/timestamps use ``DATAHUB_TIMEZONE`` (default Asia/Shanghai).
+SQLite business tables store the local wall-clock text format for stable
+lexicographic comparisons; use ISO/UTC at integration boundaries if needed.
 """
 
 from __future__ import annotations

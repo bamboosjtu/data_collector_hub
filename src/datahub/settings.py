@@ -24,7 +24,7 @@ class Settings:
     collection_scheduler_tick_seconds: int = 30
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         raw_key = os.getenv("DATAHUB_CALLBACK_API_KEY", "").strip() or _UNCONFIGURED
         dev_mode = os.getenv("DATAHUB_DEV_MODE", "0").strip().lower() in ("1", "true", "yes")
 
