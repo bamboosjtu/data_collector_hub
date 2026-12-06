@@ -72,6 +72,56 @@
 
 结论：把脚本当作**协议参考实现**，拆成 ECP plugin 的 client、attachment、extractor、mapping 四层；不要整体搬进 core 或 `normalizers.py`。
 
+### 2.4 针对“定时采集所有中标结果公告”的需求差距
+
+目标是：定时扫描“首页 > 招标采购 > 中标（成交）结果公告”列表，逐条下载每条公告的附件 PDF，并按 `标题 _YYYY-MM-DD.pdf` 命名。
+
+| 需求 | 当前 `ecp_attach.py` | 结论 |
+|---|---|---|
+| 自动发现列表页所有公告 | 只接受单条 URL/ID 或外部提供的 ID 列表；没有列表接口调用 | **不满足** |
+| 分页/增量/日期窗口 | 无 `--since`/`--until`；列表 API 未封装 | **不满足** |
+| 定时调度 | CLI 脚本，无 job/scheduler/插件 | **不满足** |
+| 单条公告下载 zip 附件 | `resolve_target` + `fetch_zip` + `extract_members` 可用 | 满足 |
+| 附件重命名为“标题+日期” | 只写 `标题.pdf`；`PUB_TIME` 已取到但未拼入文件名 | **不满足** |
+| 每条公告一个 PDF | 解压全部成员；单 PDF 正常，多 PDF 用 `_1`/`_2` | 部分满足 |
+| 无附件时的行为 | 把 HTML 正文写成 `.txt`，退出码 3 | 与“下载 PDF”目标不一致，应显式标记无附件 |
+| 断点续跑 | CSV 台账 + 文件存在性检查 | 满足（CLI 范围） |
+| 限速/重试 | 1.2s + jitter、2 次重试 | 满足 |
+| DataHub 入库/可查询 | 只落文件 + manifest/CSV，没有 TableBatch/业务表 | **不满足** |
+
+补充实测（2026-12-06）：
+
+- 单条样例 URL 能成功下载 194 KB PDF；`getNoticeWin` 返回标题 `国网陕西电力2026年第五次服务授权联合公开谈判采购（三） 成交结果公告（六）`、发布时间 `2026-12-05 13:22:45`。当前文件名缺少 `_2026-12-05`。
+- `POST /index/searchList` 的 `searchValue` 传栏目 ID 即可过滤栏目，不只是关键词：
+  - `searchValue=2018060501171111`（中标/成交结果公告）→ `count=48289`，`firstPageMenuId` 全部匹配，`doctype=doci-win`
+  - `searchValue=2018060501171107`（候选人公示）→ `count=34403`
+  - 不传 `searchValue` → 全站 `count=160253`
+- `index`/`size` 分页有效，`size=500` 实测可用；列表按 `noticePublishTime` 倒序（第 1 页 2026-12-05，第 500 页 2026-07 附近），因此增量可按“翻到早于 since 即停止”实现。
+- 列表项直接包含 `id`（即 `PURPRJ_NOTICE_ID`）、`firstPageDocId`、`title`、`noticePublishTime`、`firstPageMenuId`、`doctype`；应优先使用 `id`，避免再走 docId→notice 的标题反查。
+
+### 2.5 数据量与初始回补
+
+按 2026-12-06 的列表统计：
+
+```text
+中标/成交结果公告：48,289 条
+候选人公示：34,403 条
+单条样例 PDF：约 194 KB
+```
+
+若只做结果公告，粗估附件量：
+
+```text
+48,289 × 200 KB ≈ 9.7 GB（仅 PDF；实际 PDF 可能更大）
+```
+
+再加候选人公示、重试、原始 zip、表格快照和备份，初始全量很容易到数十 GB。因此：
+
+- 首次回补必须支持 `--since`（建议先 2024-01-01 起）或按月分段；
+- 下载与抽取分离，失败可重试，不因单条附件失败阻塞全量；
+- 附件按 sha256 去重；同一公告重复抓取不重复落盘；
+- 存储配额/保留期先定，再跑全量；不要把 48k PDF 塞进 SQLite。
+
 ---
 
 ## 3. 与 DataCollectorHub 的映射
@@ -167,7 +217,26 @@ ecp_attachment(
 - 备份：SQLite 备份不包含 artifact 目录；运维文档需单独说明 `DATAHUB_ARTIFACT_DIR` 的备份/恢复。
 - 不把 PDF 放进 SQLite BLOB：会放大 WAL/备份、拖慢查询，且 sqlite 不是对象存储。
 
-### 4.3 保存哪些、不保存哪些
+### 4.3 附件命名规范
+
+目标文件名：
+
+```text
+<标题> _<YYYY-MM-DD>.pdf
+例：国网陕西电力2026年第五次服务授权联合公开谈判采购（三） 成交结果公告（六） _2026-12-05.pdf
+```
+
+实现规则：
+
+1. `title` 取 `notice.TITLE`；`publish_date` 取 `notice.PUB_TIME` 的日期部分；不要用文件下载时间。
+2. 先做文件名清洗（去掉 `\\/:*?"<>|`、换行、首尾点/空格），保留中文全角括号和标题内空格。
+3. 长度上限按平台调整（Windows 建议总路径 < 240 字符）；截断时保留日期后缀，不要把 `_YYYY-MM-DD.pdf` 截掉。
+4. 同名冲突：优先加 notice_id 后缀（`标题 _2026-12-05_<notice_id>.pdf`），不要用无序 `_2` 破坏可追溯性。
+5. 一个 zip 内有多个 PDF：默认按 `标题 _日期_1.pdf`、`_2.pdf` 命名并记录 `member_name`；如果业务确认每公告只有一个 PDF，可在配置中要求“只接受单 PDF，多 PDF 进人工复核”。
+6. 无附件/HTML-only：不生成伪 `.pdf`；记录 `no_attachment`，可另存 `.txt` 作为辅助证据，或在 `--require-attachment` 模式下判失败。
+7. `.sig`、目录、空成员跳过；文件名/路径不得来自 zip 内路径（避免路径穿越），只使用标题+日期+序号。
+
+### 4.4 保存哪些、不保存哪些
 
 | 类型 | 策略 |
 |---|---|
@@ -428,16 +497,39 @@ plugins/ecp/
 
 | 命令 | 类型 | 说明 |
 |---|---|---|
-| `refresh_ecp_notice` | downloader_sync/plugin_handler | 单公告：notice + attachment 元数据 + 表格抽取 + canonical 入库 |
-| `refresh_ecp_notices_by_keyword` | plugin_handler + fan-out | 按关键词/日期列表发现公告，再按 notice fan-out |
+| `refresh_ecp_notice` | plugin_handler | 单公告：notice + attachment 元数据 + 表格抽取 + canonical 入库 |
+| `refresh_ecp_notices_window` | plugin_handler + fan-out | 按栏目/日期窗口扫描列表，按 notice fan-out |
 | `extract_ecp_attachment_tables` | plugin_handler | 对已保存但未抽取的附件重跑抽取（可重试） |
 | `remap_ecp_tables` | plugin_handler/admin | 对指定 header fingerprint 重跑映射/应用人工映射 |
 | `cleanup_ecp_artifacts` | scheduled | 按 TTL 清理附件文件 |
 
+列表发现必须使用 `/index/searchList` 的栏目过滤，而不是标题关键词：
+
+```text
+POST /index/searchList
+{
+  "index": 1,              # 从 1 开始
+  "size": 500,             # 实测可用
+  "searchValue": "2018060501171111",  # 栏目 ID；结果公告
+  "keyWord": ""
+}
+→ { searchList: [{id, title, noticePublishTime, firstPageMenuId, doctype, ...}], count }
+```
+
+发现流程：
+
+1. `searchValue = MENU_WIN_RESULT`（及可选的 `MENU_WIN_CANDIDATE`），`keyWord=""`。
+2. 按 `index` 分页；每页 `size=500`；按 `noticePublishTime` 倒序。
+3. 过滤 `firstPageMenuId in SUPPORTED_MENUS` 且 `doctype == doci-win`。
+4. 当日志日期早于 `since` 时停止（增量）；`--since` 为空则从最新往历史回溯。
+5. 直接使用列表项的 `id` 作为 notice id，不要再走 docId→标题反查。
+6. 对每个 notice 建 fan-out item；已下载/已入库的 notice 按 notice_id 跳过。
+
 ### 8.2 单公告流程
 
 ```text
-1. resolve_notice_id（getDoc/searchList）
+0. 列表发现：searchList(searchValue=menu, index/size)，取 id + noticePublishTime；按 since 停止
+1. 单个 notice：可直接用列表 id，跳过 docId→notice 反查
 2. getNoticeWin -> notice 元数据 + CONT
 3. downLoadWin -> zip
    ├─ 空 zip/无附件 -> 解析 CONT HTML 表格 -> L2
@@ -503,8 +595,8 @@ payload_hash = sha256(canonical tables payload)
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | Phase 0 | core：connector adapter、artifact store、`ingest_batch` context、schema 迁移增强 | DCP 不受影响；ECP 可用 fake adapter |
-| Phase 1 | ECP client + notice/HTML 表格（无附件）| 单公告/列表可入库 `ecp_notice`，无 PDF |
-| Phase 2 | 附件 zip/artifact + `ecp_attachment` + 保留策略 | 重复抓取不重复落文件；可下载/审计 |
+| Phase 1 | ECP client + `searchList` 栏目分页/日期窗口 + notice/HTML 表格 | 能发现并入库指定栏目公告；不重复发现 |
+| Phase 2 | 附件 zip/artifact + `ecp_attachment` + `标题 _日期.pdf` 命名 + 保留策略 | 重复抓取不重复落文件；文件名符合规范；可下载/审计 |
 | Phase 3 | PDF/Office/HTML 表格抽取 + L2 快照 | 文本型 PDF 表格抽取成功率/失败可观测 |
 | Phase 4 | deterministic + fuzzy 列映射 + canonical `ecp_bid_result` | 多批次表头差异可查询，未知列进 unknown_fields |
 | Phase 5 | AI 映射建议 + 人工复核 + 映射版本 | 低置信不自动写；AI 可关闭 |
