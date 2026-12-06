@@ -10,6 +10,13 @@ connector:
   base_url: http://localhost:8010
   timeout_seconds: 30
 
+transient_error_keywords:
+  - session_expired
+  - dcp_client_expired
+  - recoverable
+  - slot_unavailable
+  - runner_timeout
+
 commands:
   # 计划域 - 年度计划
   - name: refresh_annual_plans_history
@@ -197,6 +204,40 @@ normalizers:
     handler: dcp.normalizers:normalize_daily_meeting
 
 scope_mappings: []
+
+plans:
+  - name: dcp_initial_full_load
+    description: DCP 初始化全量采集
+    schedule_type: manual
+    enabled: false
+    timezone: Asia/Shanghai
+    wait_timeout_seconds: 28800
+    poll_interval_seconds: 5
+    steps:
+      - {command: refresh_annual_plans_history, params: {}, wait_for_terminal: true}
+      - {command: refresh_plan_progress, params: {}, wait_for_terminal: true}
+      - {command: refresh_dept_key_personnel, params: {}, wait_for_terminal: true}
+      - {command: refresh_towers_for_all_plan_projects, params: {years: [2024, 2025, 2026], max_concurrency: 5}, wait_for_terminal: true}
+      - {command: refresh_substations_for_all_plan_projects, params: {years: [2024, 2025, 2026], max_concurrency: 5}, wait_for_terminal: true}
+      - {command: refresh_line_sections_for_all_plan_projects, params: {years: [2024, 2025, 2026], max_concurrency: 5}, wait_for_terminal: true}
+      - {command: backfill_daily_meetings_by_range, params: {startDate: "2024-01-01", endDate: "$yesterday", chunk_days: 1, max_concurrency: 5}, wait_for_terminal: true}
+
+  - name: dcp_daily_update
+    description: DCP 每日增量更新
+    schedule_type: daily
+    schedule_time: "02:00"
+    enabled: false
+    timezone: Asia/Shanghai
+    wait_timeout_seconds: 7200
+    poll_interval_seconds: 5
+    steps:
+      - {command: refresh_annual_plans_current, params: {}, wait_for_terminal: true}
+      - {command: refresh_plan_progress, params: {}, wait_for_terminal: true}
+      - {command: refresh_dept_key_personnel, params: {}, wait_for_terminal: true}
+      - {command: refresh_towers_for_current_plan_projects, params: {max_concurrency: 5}, wait_for_terminal: true}
+      - {command: refresh_substations_for_current_plan_projects, params: {max_concurrency: 5}, wait_for_terminal: true}
+      - {command: refresh_line_sections_for_current_plan_projects, params: {max_concurrency: 5}, wait_for_terminal: true}
+      - {command: backfill_daily_meetings_by_range, params: {startDate: $today, endDate: $today, chunk_days: 1, max_concurrency: 5}, wait_for_terminal: true}
 
 query_routes:
   # 计划域 - 年度计划

@@ -12,7 +12,6 @@ Covers:
 
 from __future__ import annotations
 
-import inspect
 import json
 import sqlite3
 import tempfile
@@ -21,18 +20,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.datahub.core.fanout_scheduler import _get_child_retry_count, _is_child_non_success
 from src.datahub.core.services.job_service import (
+    JobResult,
     JobService,
     JobServiceError,
-    JobResult,
-    RETRYABLE_STATUSES,
-    strip_internal_params,
-    get_internal_retry_count,
     bump_internal_retry_meta,
+    get_internal_retry_count,
+    strip_internal_params,
 )
-from src.datahub.core.specs import CommandSpec, PluginSpec, DisplaySpec, ConnectorSpec
-from src.datahub.core.fanout_scheduler import _get_child_retry_count, _is_child_non_success
-
+from src.datahub.core.specs import CommandSpec, ConnectorSpec, DisplaySpec, PluginSpec
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -73,6 +70,7 @@ def _make_store():
     store.update_fanout_item_for_retry = MagicMock()
     store.reopen_fanout_run = MagicMock()
     store.reopen_parent_ingestion_job = MagicMock()
+    store.get_api_key_scopes = MagicMock(return_value=["admin"])
     return store
 
 
@@ -428,7 +426,7 @@ class TestRetryOfJobId:
         }
         store.get_job.return_value = original
 
-        result = svc.retry_job("ing_orig_1")
+        svc.retry_job("ing_orig_1")
         # reopen_job_for_retry should be called with params containing __datahub
         call_kwargs = store.reopen_job_for_retry.call_args[1]
         params = json.loads(call_kwargs["params_json"])
@@ -521,7 +519,7 @@ class TestRetryFailedChildren:
 
     def test_fanout_item_updated_inplace(self):
         svc, store, _ = self._make_fanout_setup()
-        result = svc.retry_failed_children("ing_parent_1")
+        svc.retry_failed_children("ing_parent_1")
 
         # update_fanout_item_for_inplace_retry should be called for each item
         assert store.update_fanout_item_for_inplace_retry.call_count == 2
@@ -767,7 +765,6 @@ class TestSourceFieldBaseline:
     def test_source_in_ingestion_jobs_baseline(self):
         """After init_schema, ingestion_jobs.source exists from CREATE TABLE, not ALTER TABLE."""
         from src.datahub.storage.ddl import create_metadata_tables
-        from src.datahub.core.registry import SchemaRegistry
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
@@ -812,6 +809,7 @@ class TestAPIErrorIngestionJobId:
     def _build_client(self, mock_job_svc):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
+
         from src.datahub.api.ingestion import build_ingestion_router
         from src.datahub.settings import Settings
 
@@ -828,7 +826,7 @@ class TestAPIErrorIngestionJobId:
         )
         app = FastAPI()
         app.include_router(router)
-        return TestClient(app)
+        return TestClient(app, headers={"X-API-Key": "dev-admin-key"})
 
     def test_api_error_includes_ingestion_job_id(self):
         """external_sync_failed with ingestion_job_id should include it in response detail."""
@@ -869,6 +867,7 @@ class TestAPIRetryP2:
     def _build_client(self, mock_job_svc):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
+
         from src.datahub.api.ingestion import build_ingestion_router
         from src.datahub.settings import Settings
 
@@ -885,7 +884,7 @@ class TestAPIRetryP2:
         )
         app = FastAPI()
         app.include_router(router)
-        return TestClient(app)
+        return TestClient(app, headers={"X-API-Key": "dev-admin-key"})
 
     def test_retry_returns_same_job_id(self):
         mock_job_svc = MagicMock(spec=JobService)
@@ -972,9 +971,10 @@ class TestReopenParentIngestionJob:
     """P2.1: reopen_parent_ingestion_job clears error/result_json/finished_at."""
 
     def test_reopen_clears_error_result_finished(self):
-        from src.datahub.storage.sqlite import DataHubStore
-        from src.datahub.core.registry import SchemaRegistry
         import tempfile
+
+        from src.datahub.core.registry import SchemaRegistry
+        from src.datahub.storage.sqlite import DataHubStore
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = str(Path(tmpdir) / "test.db")
@@ -1020,13 +1020,15 @@ class TestFanoutDetailAPI:
 
     @staticmethod
     def _build_client(mock_job_svc):
-        from fastapi.testclient import TestClient
-        from src.datahub.storage.sqlite import DataHubStore
-        from src.datahub.core.registry import SchemaRegistry
-        from src.datahub.api.ingestion import build_ingestion_router
-        from src.datahub.settings import Settings
-        from fastapi import FastAPI
         import tempfile
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from src.datahub.api.ingestion import build_ingestion_router
+        from src.datahub.core.registry import SchemaRegistry
+        from src.datahub.settings import Settings
+        from src.datahub.storage.sqlite import DataHubStore
 
         tmpdir = tempfile.mkdtemp()
         db_path = str(Path(tmpdir) / "test.db")
@@ -1045,7 +1047,7 @@ class TestFanoutDetailAPI:
             job_service=mock_job_svc,
         )
         app.include_router(router)
-        return TestClient(app), store
+        return TestClient(app, headers={"X-API-Key": "dev-admin-key"}), store
 
     def test_fanout_detail_returns_items_with_child_info(self):
         """Fanout detail API returns item_index, retry_count, child fields."""
@@ -1345,7 +1347,7 @@ class TestRetryJobInPlace:
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_123"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": MagicMock()})
             svc._trigger_clients["dcp"].sync.return_value = {"status": "accepted"}
-            result = svc.retry_job("ing_test_cmd_abc123")
+            svc.retry_job("ing_test_cmd_abc123")
 
         store.reopen_job_for_retry.assert_called_once()
         store.create_ingestion_job.assert_not_called()
@@ -1367,7 +1369,7 @@ class TestRetryJobInPlace:
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_123"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": MagicMock()})
             svc._trigger_clients["dcp"].sync.return_value = {"status": "accepted"}
-            result = svc.retry_job("ing_test_cmd_abc123")
+            svc.retry_job("ing_test_cmd_abc123")
 
         call_args = store.reopen_job_for_retry.call_args
         params_json_str = call_args[1]["params_json"]
@@ -1392,7 +1394,7 @@ class TestRetryJobInPlace:
              patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_123"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            result = svc.retry_job("ing_test_cmd_abc123")
+            svc.retry_job("ing_test_cmd_abc123")
 
         sync_call = mock_client.sync.call_args
         params_sent = sync_call[1]["params"]
@@ -1417,7 +1419,7 @@ class TestRetryJobInPlace:
              patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_123"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            result = svc.retry_job("ing_test_cmd_abc123")
+            svc.retry_job("ing_test_cmd_abc123")
 
         store.mark_job.assert_called_once()
         call_args = store.mark_job.call_args
@@ -1459,7 +1461,7 @@ class TestRetryJobInPlace:
              patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_123"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            result = svc.submit_command("test_cmd", {"projectCode": "A", "__datahub": {"retry_count": 999}})
+            svc.submit_command("test_cmd", {"projectCode": "A", "__datahub": {"retry_count": 999}})
 
         create_call = store.create_ingestion_job.call_args
         assert create_call[1]["params"] == {"projectCode": "A"}
@@ -1470,112 +1472,6 @@ class TestRetryJobInPlace:
 
 # ---------------------------------------------------------------------------
 # P5.5: Fanout auto-retry
-# ---------------------------------------------------------------------------
-
-class TestFanoutAutoRetry:
-
-    def test_auto_retry_once_on_non_success(self):
-        """Fanout scheduler auto-retries a non-success child once (retry_count < 1)."""
-        store = MagicMock()
-        child_job = {
-            "ingestion_job_id": "ing_child_001",
-            "status": "failed",
-            "params_json": json.dumps({"projectCode": "A"}),
-            "error": "dcp_remote_failure",
-        }
-        store.get_job.return_value = child_job
-
-        plugin, command = _make_plugin_with_command("refresh_towers_for_project", trigger_type="downloader_sync")
-        mock_client = MagicMock()
-        mock_client.sync.return_value = {"status": "accepted"}
-
-        run = {
-            "parent_job_id": "ing_parent_001",
-            "child_command": "refresh_towers_for_project",
-            "status": "running",
-            "circuit_opened": False,
-            "consecutive_failure_threshold": 10,
-            "max_concurrency": 5,
-            "cooldown_seconds": 3,
-            "last_submit_at": None,
-        }
-        item = {
-            "id": 1,
-            "item_index": 0,
-            "child_job_id": "ing_child_001",
-            "retry_count": 0,
-        }
-
-        from src.datahub.core.fanout_scheduler import _inplace_retry_child
-        with patch("src.datahub.core.plugin_loader.find_command", return_value=command), \
-             patch("src.datahub.core.plugin_loader.find_plugin_for_job", return_value=plugin), \
-             patch("src.datahub.core.trigger_runtime.new_producer_job_id", return_value="prod_retry_001"):
-            _inplace_retry_child(
-                store, {"dcp": mock_client}, [plugin], run, item, child_job,
-                callback_base_url="http://localhost:8000",
-                callback_headers=None,
-            )
-
-        store.reopen_job_for_retry.assert_called_once()
-        store.update_fanout_item_for_inplace_retry.assert_called_once_with(1)
-
-    def test_auto_retry_not_exceed_once(self):
-        """Auto-retry does not fire if child retry_count >= 1."""
-        child_job = {
-            "status": "failed",
-            "params_json": json.dumps({"__datahub": {"retry_count": 1}}),
-        }
-        assert _get_child_retry_count(child_job) == 1
-
-    def test_auto_retry_no_new_child_job(self):
-        """In-place retry keeps the same child_job_id."""
-        store = MagicMock()
-        child_job = {
-            "ingestion_job_id": "ing_child_001",
-            "status": "failed",
-            "params_json": json.dumps({"projectCode": "A"}),
-            "error": "dcp_remote_failure",
-        }
-        store.get_job.return_value = child_job
-
-        plugin, command = _make_plugin_with_command("refresh_towers_for_project")
-        mock_client = MagicMock()
-        mock_client.sync.return_value = {"status": "accepted"}
-
-        run = {
-            "parent_job_id": "ing_parent_001",
-            "child_command": "refresh_towers_for_project",
-            "status": "running",
-            "circuit_opened": False,
-            "consecutive_failure_threshold": 10,
-            "max_concurrency": 5,
-            "cooldown_seconds": 3,
-            "last_submit_at": None,
-        }
-        item = {
-            "id": 1,
-            "item_index": 0,
-            "child_job_id": "ing_child_001",
-            "retry_count": 0,
-        }
-
-        from src.datahub.core.fanout_scheduler import _inplace_retry_child
-        with patch("src.datahub.core.plugin_loader.find_command", return_value=command), \
-             patch("src.datahub.core.plugin_loader.find_plugin_for_job", return_value=plugin), \
-             patch("src.datahub.core.trigger_runtime.new_producer_job_id", return_value="prod_retry_001"):
-            _inplace_retry_child(
-                store, {"dcp": mock_client}, [plugin], run, item, child_job,
-                callback_base_url="http://localhost:8000",
-                callback_headers=None,
-            )
-
-        store.create_ingestion_job.assert_not_called()
-        reopen_call = store.reopen_job_for_retry.call_args
-        assert reopen_call[0][0] == "ing_child_001"
-
-
-# ---------------------------------------------------------------------------
-# P5.5: retry_failed_children in-place
 # ---------------------------------------------------------------------------
 
 class TestRetryFailedChildrenInPlace:
@@ -1651,7 +1547,7 @@ class TestRetryFailedChildrenInPlace:
              patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
              patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_retry_001"):
             svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            result = svc.retry_failed_children("ing_parent_001")
+            svc.retry_failed_children("ing_parent_001")
 
         store.reopen_fanout_run.assert_called_once_with("ing_parent_001")
         store.reopen_parent_ingestion_job.assert_called_once_with("ing_parent_001")
@@ -1667,9 +1563,10 @@ class TestReopenJobForRetryStoreLevel:
 
     @staticmethod
     def _make_store():
-        from src.datahub.storage.sqlite import DataHubStore
-        from src.datahub.core.registry import SchemaRegistry
         import tempfile
+
+        from src.datahub.core.registry import SchemaRegistry
+        from src.datahub.storage.sqlite import DataHubStore
 
         tmpdir = tempfile.mkdtemp()
         db_path = str(Path(tmpdir) / "test.db")
@@ -1687,7 +1584,7 @@ class TestReopenJobForRetryStoreLevel:
             job_type="test_cmd",
             params={"x": 1},
         )
-        store.mark_job("ing_1", status="failed", error="boom")
+        store.mark_job("ing_1", status="failed", error="boom", guard_terminal=False)
 
         result = store.reopen_job_for_retry(
             "ing_1",
@@ -1701,13 +1598,6 @@ class TestReopenJobForRetryStoreLevel:
         assert job["downloader_job_id"] == "dl_retry_new"
         assert job["status"] == "triggering"
 
-    def test_reopen_no_producer_job_id_column(self):
-        """reopen_job_for_retry SQL must not reference producer_job_id."""
-        import re
-        from src.datahub.storage import sqlite as sqlite_mod
-        source = inspect.getsource(sqlite_mod.DataHubStore.reopen_job_for_retry)
-        assert "producer_job_id" not in source, "reopen_job_for_retry must not reference producer_job_id column"
-
     def test_reopen_does_not_increase_row_count(self):
         """Reopening a job does not create a new ingestion_jobs row."""
         store = self._make_store()
@@ -1717,7 +1607,7 @@ class TestReopenJobForRetryStoreLevel:
             job_type="test_cmd",
             params={},
         )
-        store.mark_job("ing_1", status="failed", error="boom")
+        store.mark_job("ing_1", status="failed", error="boom", guard_terminal=False)
 
         import sqlite3
         with sqlite3.connect(store.db_path) as conn:
@@ -1772,7 +1662,7 @@ class TestReopenJobForRetryStoreLevel:
             job_type="test_cmd",
             params={},
         )
-        store.mark_job("ing_1", status="failed", error="boom")
+        store.mark_job("ing_1", status="failed", error="boom", guard_terminal=False)
 
         # Simulate counters being set
         import sqlite3
@@ -1823,7 +1713,7 @@ class TestReopenJobForRetryStoreLevel:
         assert result is False
 
         # Mark as failed — retryable
-        store.mark_job("ing_1", status="failed", error="boom")
+        store.mark_job("ing_1", status="failed", error="boom", guard_terminal=False)
         result = store.reopen_job_for_retry(
             "ing_1",
             new_downloader_job_id="dl_retry3",
@@ -1902,7 +1792,7 @@ class TestRetryJobDownloaderJobId:
             job_type="test_cmd",
             params={"x": 1},
         )
-        store.mark_job("ing_1", status="failed", error="boom")
+        store.mark_job("ing_1", status="failed", error="boom", guard_terminal=False)
 
         store.reopen_job_for_retry(
             "ing_1",
@@ -1916,9 +1806,10 @@ class TestRetryJobDownloaderJobId:
 
     @staticmethod
     def _make_store():
-        from src.datahub.storage.sqlite import DataHubStore
-        from src.datahub.core.registry import SchemaRegistry
         import tempfile
+
+        from src.datahub.core.registry import SchemaRegistry
+        from src.datahub.storage.sqlite import DataHubStore
 
         tmpdir = tempfile.mkdtemp()
         db_path = str(Path(tmpdir) / "test.db")

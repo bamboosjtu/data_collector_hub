@@ -1,0 +1,286 @@
+"""Security, query and ingestion regressions from the 2026-12 review."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.datahub.app import create_app
+from src.datahub.core.registry import SchemaRegistry
+from src.datahub.core.specs import ColumnSpec, TableSpec
+from src.datahub.ingestion.service import IngestionService
+from src.datahub.settings import Settings
+from src.datahub.storage.sqlite import DataHubStore
+from src.datahub.storage.writer import write_table
+
+
+@pytest.fixture
+def app_client(tmp_path):
+    settings = Settings(
+        db_path=tmp_path / "hub.db",
+        dev_mode=True,
+        callback_api_key="dev-ingestion-key",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        yield app, client
+
+
+def _auth(token: str = "dev-admin-key") -> dict[str, str]:
+    return {"X-API-Key": token}
+
+
+def _batch(message_id: str, idempotency_key: str, rows: list[dict], payload_hash: str = "h"):
+    return {
+        "batch_version": "v1",
+        "message_id": message_id,
+        "idempotency_key": idempotency_key,
+        "downloader_job_id": "dl_test",
+        "collect_run_id": "run_test",
+        "dataset_key": "tower",
+        "payload_hash": payload_hash,
+        "tables": [{
+            "table_name": "dcp_project_tower",
+            "scope_values": {"singleProjectCode": "SP1"},
+            "rows": rows,
+        }],
+    }
+
+
+class TestAuth:
+    def test_missing_key_is_rejected(self, app_client):
+        _app, client = app_client
+        assert client.get("/ingestion/v1/jobs").status_code == 401
+
+    def test_invalid_key_is_rejected(self, app_client):
+        _app, client = app_client
+        assert client.get("/ingestion/v1/jobs", headers=_auth("bad")).status_code == 401
+
+    def test_scope_is_enforced(self, app_client):
+        _app, client = app_client
+        assert client.get("/ingestion/v1/jobs", headers=_auth("dev-ingestion-key")).status_code == 403
+
+    def test_metadata_requires_query_scope(self, app_client):
+        _app, client = app_client
+        assert client.get("/metadata").status_code == 401
+        assert client.get("/metadata", headers=_auth("dev-ingestion-key")).status_code == 403
+        assert client.get("/metadata", headers=_auth()).status_code == 200
+
+    def test_key_lifecycle(self, app_client):
+        _app, client = app_client
+        created = client.post(
+            "/admin/api-keys",
+            headers=_auth(),
+            json={"name": "reporting", "scopes": ["query"]},
+        )
+        assert created.status_code == 201
+        token = created.json()["token"]
+        assert client.get("/metadata", headers=_auth(token)).status_code == 200
+
+        key_id = created.json()["key_id"]
+        revoked = client.delete(f"/admin/api-keys/{key_id}", headers=_auth())
+        assert revoked.status_code == 200
+        assert client.get("/metadata", headers=_auth(token)).status_code == 401
+
+
+class TestPlanEnableAPI:
+    def test_enable_and_disable_plan(self, app_client):
+        _app, client = app_client
+        enabled = client.put(
+            "/admin/schedules/plans/dcp_daily_update/enabled",
+            headers=_auth(),
+            json={"enabled": True},
+        )
+        assert enabled.status_code == 200
+        assert enabled.json()["enabled"] == 1
+        assert enabled.json()["next_run_at"]
+
+        disabled = client.put(
+            "/admin/schedules/plans/dcp_daily_update/enabled",
+            headers=_auth(),
+            json={"enabled": False},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] == 0
+        assert disabled.json()["next_run_at"] is None
+
+
+class TestOpsAndQuerySecurity:
+    def test_table_stats_rejects_unregistered_table(self, app_client):
+        _app, client = app_client
+        resp = client.get("/api/v1/ops/table-stats", params={"table": "api_keys"}, headers=_auth())
+        assert resp.status_code == 404
+
+    def test_table_stats_rejects_injection(self, app_client):
+        _app, client = app_client
+        resp = client.get(
+            "/api/v1/ops/table-stats",
+            params={"table": "api_keys] UNION SELECT key_hash FROM api_keys --"},
+            headers=_auth(),
+        )
+        assert resp.status_code == 404
+
+    @pytest.mark.parametrize("limit", ["abc", "-1", "1001"])
+    def test_query_limit_is_validated(self, app_client, limit):
+        _app, client = app_client
+        resp = client.get(f"/api/v1/project/substations?limit={limit}", headers=_auth())
+        assert resp.status_code == 422
+
+    def test_query_returns_pagination_meta(self, app_client):
+        _app, client = app_client
+        resp = client.get("/api/v1/project/substations?limit=5&offset=0", headers=_auth())
+        assert resp.status_code == 200
+        assert resp.json() == {"items": [], "total": 0, "limit": 5, "offset": 0}
+
+    def test_query_route_body_cannot_override_table(self, app_client):
+        _app, client = app_client
+        # FastAPI must no longer parse QueryRouteSpec as a GET request body.
+        resp = client.request(
+            "GET",
+            "/api/v1/project/substations",
+            headers=_auth(),
+            json={"path": "/x", "table": "dcp_safe_daily_meeting", "max_limit": 999999},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["items"] == []
+
+
+class TestIngestion:
+    def _service(self, tmp_path) -> tuple[DataHubStore, IngestionService]:
+        path = tmp_path / "ingest.db"
+        from src.datahub.core.plugin_loader import build_scope_map, load_all_plugins
+        from src.datahub.core.registry import load_registry_from_plugins
+
+        plugins = load_all_plugins(Path("plugins"))
+        registry = load_registry_from_plugins(plugins)
+        store = DataHubStore(path, registry, scope_mappings=build_scope_map(plugins))
+        store.init_schema(dev_mode=True)
+        return store, IngestionService(store)
+
+    def test_idempotency_states(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        payload = _batch("m1", "k1", [{"singleProjectCode": "SP1", "id": "T1"}])
+        assert svc.ingest_table_batch(payload)["status"] == "accepted"
+        assert svc.ingest_table_batch(payload)["status"] == "duplicate_accepted"
+        assert svc.ingest_table_batch({**payload, "payload_hash": "other"})["error_code"] == "payload_hash_conflict"
+        assert svc.ingest_table_batch(_batch("m2", "k1", [{"singleProjectCode": "SP1", "id": "T2"}]))["error_code"] == "idempotency_conflict"
+        assert store.get_message("m1")["status"] == "succeeded"
+
+    def test_failed_batch_is_persisted_and_does_not_overwrite_success(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        good = _batch("m1", "k1", [{"singleProjectCode": "SP1", "id": "T1"}])
+        assert svc.ingest_table_batch(good)["status"] == "accepted"
+        bad = _batch("m2", "k2", [{"bogus": 1}])
+        result = svc.ingest_table_batch(bad)
+        assert result["status"] == "failed"
+        assert store.get_message("m2")["status"] == "failed"
+        assert store.get_message("m1")["status"] == "succeeded"
+        # Conflict must not rewrite the successful message.
+        svc.ingest_table_batch({**good, "payload_hash": "other"})
+        assert store.get_message("m1")["status"] == "succeeded"
+
+    def test_partial_upsert_preserves_omitted_columns(self, tmp_path):
+        store, svc = self._service(tmp_path)
+
+        def plan_batch(message_id, idempotency_key, rows):
+            return {
+                "batch_version": "v1",
+                "message_id": message_id,
+                "idempotency_key": idempotency_key,
+                "downloader_job_id": "dl_test",
+                "collect_run_id": "run_test",
+                "dataset_key": "plan_sgcc_year",
+                "payload_hash": "h-" + message_id,
+                "tables": [{
+                    "table_name": "dcp_plan_year_project",
+                    "scope_values": {"year": "2026"},
+                    "rows": rows,
+                }],
+            }
+
+        svc.ingest_table_batch(plan_batch("m1", "k1", [{
+            "year": "2026", "prjCode": "P1", "prjName": "KeepMe",
+        }]))
+        svc.ingest_table_batch(plan_batch("m2", "k2", [{"year": "2026", "prjCode": "P1"}]))
+        row = store.query_table("dcp_plan_year_project", {"prjCode": "P1"})[0]
+        assert row["prjName"] == "KeepMe"
+
+    def test_scope_mismatch_is_rejected(self, tmp_path):
+        _store, svc = self._service(tmp_path)
+        result = svc.ingest_table_batch(_batch("m1", "k1", [{
+            "singleProjectCode": "SP2", "id": "T1",
+        }]))
+        assert result["error_code"] == "scope_mismatch"
+
+    def test_empty_full_replace_snapshot_deletes_rows(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        svc.ingest_table_batch(_batch("m1", "k1", [{"singleProjectCode": "SP1", "id": "T1"}]))
+        assert len(store.query_table("dcp_project_tower", {})) == 1
+        empty = {
+            "batch_version": "v1",
+            "message_id": "m2",
+            "idempotency_key": "k2",
+            "downloader_job_id": "dl_test",
+            "collect_run_id": "run_test",
+            "dataset_key": "plan_progress",
+            "payload_hash": "h2",
+            "tables": [{
+                "table_name": "dcp_plan_project_progress",
+                "scope_values": {},
+                "rows": [],
+            }],
+        }
+        assert svc.ingest_table_batch(empty)["status"] == "accepted"
+        assert store.query_table("dcp_plan_project_progress", {}) == []
+
+    def test_terminal_job_is_not_reopened_by_late_batch(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        store.create_ingestion_job(
+            ingestion_job_id="job_1",
+            producer_job_id="dl_test",
+            job_type="test",
+            params={},
+            plugin_id="dcp",
+        )
+        store.mark_job("job_1", status="succeeded")
+        svc.ingest_table_batch(_batch("m1", "k1", [{"singleProjectCode": "SP1", "id": "T1"}]))
+        assert store.get_job("job_1")["status"] == "succeeded"
+
+
+class TestSchemaMigration:
+    def test_missing_business_column_is_added(self, tmp_path):
+        def table(columns):
+            return TableSpec(
+                table_name="t",
+                dataset_key="ds",
+                description="",
+                write_mode="upsert",
+                primary_key=("id",),
+                scope_column_names=(),
+                columns={"id": ColumnSpec("id", "string", False), **columns},
+            )
+
+        path = tmp_path / "schema.db"
+        r1 = SchemaRegistry(version=1, tables={"t": table({})}, datasets={"ds"}, raw={"tables": {"t": {}}})
+        s1 = DataHubStore(path, r1)
+        s1.init_schema()
+        r2 = SchemaRegistry(
+            version=2,
+            tables={"t": table({"new_col": ColumnSpec("new_col", "string", True)})},
+            datasets={"ds"},
+            raw={"tables": {"t": {}}},
+        )
+        s2 = DataHubStore(path, r2)
+        s2.init_schema()
+        with s2.connect() as conn:
+            names = {row[1] for row in conn.execute("PRAGMA table_info(t)")}
+            active = conn.execute("SELECT schema_version FROM schema_versions WHERE active = 1").fetchall()
+        assert "new_col" in names
+        assert [row[0] for row in active] == ["v2"]
+        with s2.connect() as conn:
+            write_table(conn, r2.tables["t"], [{"id": "1", "new_col": "x"}], {}, {
+                "message_id": "m", "downloader_job_id": "d", "collect_run_id": "c", "payload_hash": "h",
+            }, None)
+            conn.commit()

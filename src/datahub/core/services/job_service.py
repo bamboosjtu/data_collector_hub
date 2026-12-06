@@ -6,7 +6,6 @@ instead of directly calling store / trigger_runtime / fan_out.
 
 from __future__ import annotations
 
-import copy
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -123,7 +122,7 @@ class JobService:
         """Submit a command for execution.
 
         Args:
-            command_name: The command to trigger (e.g. "dcp_current_plan").
+            command_name: The plugin-declared command to trigger.
             params: Command parameters.
             source: Who triggered this job — one of cli/api/scheduler/ui_manual/retry.
 
@@ -186,6 +185,7 @@ class JobService:
                     params=params,
                     command=command,
                     plugin=plugin,
+                    job_service=self,
                 )
                 run_handler_async(handler, ctx)
             except Exception as exc:
@@ -248,7 +248,7 @@ class JobService:
         """
         return self._store.get_job(ingestion_job_id)
 
-    def retry_job(self, ingestion_job_id: str, *, source: str = "retry") -> JobResult:
+    def retry_job(self, ingestion_job_id: str, *, source: str = "retry", reason: str = "manual") -> JobResult:
         """Retry a failed job in-place using the same ingestion_job_id.
 
         Only jobs in a failed terminal state (failed / partial / cancelled) can be retried.
@@ -286,7 +286,7 @@ class JobService:
         # Read and bump internal retry metadata
         params = json.loads(original.get("params_json") or "{}")
         last_error = original.get("error")
-        params = bump_internal_retry_meta(params, reason="manual", last_error=last_error)
+        params = bump_internal_retry_meta(params, reason=reason, last_error=last_error)
 
         # Reopen the same job row
         command = find_command(self._plugins, command_name)
@@ -342,6 +342,7 @@ class JobService:
                     params=business_params,
                     command=command,
                     plugin=plugin,
+                    job_service=self,
                 )
                 run_handler_async(handler, ctx)
             except Exception as exc:
@@ -453,12 +454,19 @@ class JobService:
                         continue
 
                     producer_job_id = new_producer_job_id(child_command, params, command)
-                    self._store.reopen_job_for_retry(
+                    reopened = self._store.reopen_job_for_retry(
                         child_job_id,
                         new_downloader_job_id=producer_job_id,
                         params_json=json.dumps(params, ensure_ascii=False),
                         source=source,
                     )
+                    if not reopened:
+                        skipped.append({
+                            "item_index": item["item_index"],
+                            "child_job_id": child_job_id,
+                            "reason": "child job changed state before retry",
+                        })
+                        continue
 
                     # Trigger execution with stripped params
                     business_params = strip_internal_params(params)
@@ -478,6 +486,7 @@ class JobService:
                             params=business_params,
                             command=command,
                             plugin=plugin,
+                            job_service=self,
                         )
                         run_handler_async(handler, ctx)
                     else:

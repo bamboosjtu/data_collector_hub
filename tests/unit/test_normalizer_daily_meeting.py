@@ -1,5 +1,4 @@
 """Tests for normalize_daily_meeting normalizer."""
-import pytest
 from plugins.dcp.normalizers import normalize_daily_meeting
 
 

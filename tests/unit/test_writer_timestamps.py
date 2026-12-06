@@ -5,8 +5,7 @@ import sqlite3
 from unittest.mock import patch
 
 from src.datahub.core.specs import ColumnSpec, TableSpec
-from src.datahub.core.time_utils import datahub_now_text
-from src.datahub.storage.ddl import create_business_table, INGEST_META_COLUMNS
+from src.datahub.storage.ddl import create_business_table
 from src.datahub.storage.writer import write_table
 
 
@@ -94,7 +93,6 @@ class TestIngestMetaTimestamps:
         # First insert
         rows = [{"id": "1", "name": "alpha"}]
         write_table(conn, table, rows, {}, PAYLOAD, "job_001")
-        first_updated = dict(conn.execute("SELECT * FROM test_table WHERE id = '1'").fetchone())["_ingest_updated_at"]
 
         # Upsert update with different timestamp
         with patch("src.datahub.storage.writer.datahub_now_text", return_value="2099-12-31 23:59:59"):

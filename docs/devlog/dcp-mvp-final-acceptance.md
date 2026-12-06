@@ -1,5 +1,7 @@
 # DCP MVP Final Acceptance
 
+> **历史记录（2026-06-12）**：本文记录当时的 DCP 联调结果。表名、写入模式和行数可能随后续 schema 调整而变化；当前契约以 `plugins/dcp/tables.yaml` 和 `plugin.yaml` 为准。2026-12 的安全/数据正确性加固见仓库提交记录。
+
 Date: 2026-06-12
 
 ## 1. Version Info
@@ -43,7 +45,7 @@ Date: 2026-06-12
 | Metric | Value |
 |--------|-------|
 | Total tables | 12 |
-| Total rows ingested | 329,629 |
+| Total rows ingested | 333,866（§3 十二表合计；不同批次统计口径可能略有差异） |
 | Main chain status | Passed |
 | Project domain partial | Acceptable, tracked as individual gaps |
 
@@ -57,10 +59,10 @@ Date: 2026-06-12
 | `dcp_plan_single_project_progress` | singleProjectCode | replace_scope | 2328 | normalize_plan_progress |
 | `dcp_plan_bidsection_progress` | biddingSectionCode | replace_scope | 2631 | normalize_plan_progress |
 | `dcp_plan_dept_key_personnel` | originalIdCard, positionCode | replace_scope | 1057 | normalize_plan_dept_key_personnel |
-| `dcp_project_tower` | singleProjectCode, id | upsert | 15,500 | - |
-| `dcp_project_substation` | singleProjectCode | upsert | 206 | normalize_substation |
-| `dcp_project_line_sections` | biddingSectionCode, sectionId | upsert | 5,402 | normalize_line_section |
-| `dcp_project_line_branches` | biddingSectionCode, branchId | upsert | 723 | normalize_line_section |
+| `dcp_project_tower` | singleProjectCode, id | replace_scope | 15,500 | - |
+| `dcp_project_substation` | singleProjectCode | replace_scope | 206 | normalize_substation |
+| `dcp_project_line_sections` | biddingSectionCode, sectionId | replace_scope | 5,402 | normalize_line_section |
+| `dcp_project_line_branches` | biddingSectionCode, branchId | replace_scope | 723 | normalize_line_section |
 | `dcp_safe_daily_meeting` | date, id | upsert | 303,548 | normalize_daily_meeting |
 | `dcp_safe_daily_meeting_snapshot` | date, id | upsert | 0 | normalize_daily_meeting |
 
@@ -137,9 +139,9 @@ downloader-dcp 已在 app 层将 SGCC client expired 重分类为 session_expire
 |---|------|--------|----------|
 | 1 | `downloader_job_id` naming biased toward downloader | Cosmetic | Low |
 | 2 | SQLite MVP: single-writer, no concurrent access | Local dev only | Medium |
-| 3 | No admin UI for job monitoring | CLI only | Medium |
-| 4 | command/service abstraction not done | Scalability | Medium |
-| 5 | Query routes not configured for all tables | Some tables 404 | Low |
+| 3 | ~~No admin UI for job monitoring~~ | RESOLVED：/ops 已提供 Commands/Jobs/Fan-out/Schedules/Tables | Closed |
+| 4 | ~~command/service abstraction not done~~ | RESOLVED：JobService 统一触发/重试 | Closed |
+| 5 | ~~Query routes not configured for all tables~~ | RESOLVED：12 张业务表均有 query_routes | Closed |
 | 6 | max_concurrency_limit is manual config, not auto-discovered | Must align with downloader pool capacity | Low |
 | 7 | Permanent failure still requires manual CLI retry | Operational burden | Medium |
 | 8 | dcp_safe_daily_meeting_snapshot not populated in this run | Data gap | Low |

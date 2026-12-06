@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -161,32 +160,41 @@ def check_sqlite_tables(db_path: str) -> tuple[bool, str]:
         conn.close()
 
 
-def check_no_alter_table() -> tuple[bool, str]:
-    ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-    if not ddl_path.exists():
-        return True, "ddl.py not found (skipped)"
-    content = ddl_path.read_text(encoding="utf-8")
-    if "ALTER TABLE" in content:
-        return False, "ALTER TABLE found in ddl.py - migration functions must not exist"
-    return True, "No ALTER TABLE in ddl.py"
+def check_schema_version(db_path: str) -> tuple[bool, str]:
+    p = Path(db_path)
+    if not p.exists():
+        return True, "SQLite DB not found (schema check skipped)"
+    conn = sqlite3.connect(str(p))
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM schema_versions WHERE active = 1"
+        ).fetchone()
+        active = int(row[0]) if row else 0
+        if active == 1:
+            return True, "schema_versions has exactly one active snapshot"
+        return False, f"schema_versions active snapshot count={active} (expected 1)"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"schema_versions check error: {exc}"
+    finally:
+        conn.close()
 
 
-def run_plan(base: str, api_key: str, plan_name: str) -> None:
+def run_plan(base: str, api_key: str, plan_name: str) -> bool:
     print(f"\n--- Triggering plan: {plan_name} ---")
     status, body = _post(f"{base}/admin/schedules/plans/{plan_name}/run", {"X-API-Key": api_key})
     if status != 202:
         print(f"[FAIL] POST /admin/schedules/plans/{plan_name}/run returned {status}: {body[:200]}")
-        return
+        return False
     try:
         data = json.loads(body)
         run_id = data.get("run_id")
     except json.JSONDecodeError:
         print(f"[FAIL] Could not parse run response: {body[:200]}")
-        return
+        return False
 
     if not run_id:
         print(f"[FAIL] No run_id in response: {body[:200]}")
-        return
+        return False
 
     print(f"  run_id={run_id}, initial_status={data.get('status', '?')}")
 
@@ -207,15 +215,16 @@ def run_plan(base: str, api_key: str, plan_name: str) -> None:
                         s = step.get("status", "?")
                         cmd = step.get("command_name", "?")
                         print(f"  step {cmd}: {s}")
-                    return
+                    return run_status in ("succeeded", "partial")
             except json.JSONDecodeError:
-                print(f"  [WARN] Could not parse poll response")
+                print("  [WARN] Could not parse poll response")
 
         import time
         time.sleep(POLL_INTERVAL)
         elapsed += POLL_INTERVAL
 
     print(f"[FAIL] Run {run_id} did not reach terminal status within {POLL_TIMEOUT}s")
+    return False
 
 
 def main() -> None:
@@ -257,8 +266,8 @@ def main() -> None:
     print("[8/9] SQLite tables check...")
     results.append(check_sqlite_tables(args.db))
 
-    print("[9/9] No ALTER TABLE check...")
-    results.append(check_no_alter_table())
+    print("[9/9] Schema version check...")
+    results.append(check_schema_version(args.db))
 
     print()
     all_ok = True
@@ -269,7 +278,7 @@ def main() -> None:
             all_ok = False
 
     if args.run_plan:
-        run_plan(base, api_key, args.run_plan)
+        all_ok = run_plan(base, api_key, args.run_plan) and all_ok
 
     print()
     if all_ok:

@@ -46,65 +46,6 @@ def resolve_auto_params(auto_params: dict[str, str], overrides: dict[str, Any] |
     return resolved
 
 
-def _find_child_command_and_client(plugins, child_command_name, trigger_clients):
-    """Helper to find child command spec, plugin, and client."""
-    from src.datahub.core.plugin_loader import find_command, find_plugin_for_job
-
-    child_command = find_command(plugins, child_command_name)
-    child_plugin = find_plugin_for_job(plugins, child_command_name)
-    if child_command is None or child_plugin is None:
-        return None, None, None, f"child command {child_command_name} not found"
-
-    client = trigger_clients.get(child_plugin.name)
-    if client is None:
-        return None, None, None, f"no connector for plugin {child_plugin.name}"
-
-    downloader_job_type = child_command.trigger.get("job_type")
-    if not downloader_job_type:
-        return None, None, None, f"child command {child_command_name} has no job_type"
-
-    return child_command, child_plugin, client, None
-
-
-def _run_child_job(
-    store, child_plugin, client, downloader_job_type,
-    child_command_name, child_params, parent_job_id, callback_base_url,
-    callback_headers=None,
-):
-    """Create and execute a single child ingestion job. Returns (job_id, status, error)."""
-    from uuid import uuid4
-    from src.datahub.core.trigger_runtime import new_producer_job_id
-    from src.datahub.core.plugin_loader import find_command
-
-    child_command = find_command([child_plugin], child_command_name)  # simplified
-    child_job_id = f"ing_{child_command_name}_{uuid4().hex[:12]}"
-    producer_job_id = new_producer_job_id(child_command_name, child_params, child_command)
-
-    store.create_ingestion_job(
-        ingestion_job_id=child_job_id,
-        producer_job_id=producer_job_id,
-        job_type=child_command_name,
-        params=child_params,
-        plugin_id=child_plugin.name,
-        parent_job_id=parent_job_id,
-    )
-
-    try:
-        callback_url = f"{callback_base_url}/ingestion/v1/table-batches"
-        response = client.sync(
-            producer_job_id=producer_job_id,
-            job_type=downloader_job_type,
-            params=child_params,
-            callback_url=callback_url,
-            callback_headers=callback_headers,
-        )
-        store.mark_job(child_job_id, status=str(response.get("status") or "accepted"), producer_status=response)
-        return child_job_id, response.get("status", "accepted"), None
-    except Exception as exc:
-        store.mark_job(child_job_id, status="failed", error=str(exc))
-        return child_job_id, "failed", str(exc)
-
-
 def _resolve_concurrency(command_spec, params) -> int:
     """Resolve max_concurrency from command spec and user params."""
     default = command_spec.max_concurrency
@@ -303,7 +244,6 @@ def _project_fan_out(
         param_sets.append(child_params)
 
     # Apply max_items limit
-    total_available = len(param_sets)
     if max_items_param is not None:
         param_sets = param_sets[:max_items_param]
 
@@ -359,70 +299,6 @@ def _project_fan_out(
 # ---------------------------------------------------------------------------
 # Date-range fan-out handlers
 # ---------------------------------------------------------------------------
-
-# Terminal statuses for child jobs
-_TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "cancelled"})
-
-# Default circuit breaker threshold for consecutive child failures
-_DEFAULT_CONSECUTIVE_FAILURE_THRESHOLD = 5
-
-
-def _is_child_failed(job: dict[str, Any] | None) -> bool:
-    """Determine if a child job in terminal state represents a failure.
-
-    A child is considered failed if:
-    - status is failed or cancelled
-    - error is non-empty
-    - producer_status contains request_failed
-    - producer_status contains planning failed / fetch failed (project domain)
-    - partial with no data and no indication of legitimate completion
-
-    A child is NOT considered failed if:
-    - status is succeeded (even with row_count=0 — some projects have no data)
-    - current_message indicates "all tasks already completed" or "all messages delivered"
-    """
-    if job is None:
-        return True
-
-    status = job.get("status", "")
-    if status in ("failed", "cancelled"):
-        return True
-
-    error = job.get("error")
-    if error:
-        return True
-
-    # Check producer_status_json for failure indicators
-    producer_status_str = str(job.get("producer_status_json") or "")
-    if "request_failed" in producer_status_str:
-        return True
-    if "planning failed" in producer_status_str:
-        return True
-    if "fetch failed" in producer_status_str:
-        return True
-
-    # Check result_json for failure indicators
-    result_str = str(job.get("result_json") or "")
-    if "request_failed" in result_str:
-        return True
-    if "planning failed" in result_str:
-        return True
-    if "fetch failed" in result_str:
-        return True
-
-    # partial with no data — check if it's a legitimate empty result
-    if status == "partial":
-        row_count = job.get("row_count") or 0
-        message_received = job.get("message_received") or 0
-        # If current_message indicates legitimate completion, not a failure
-        current_msg = str(job.get("current_message") or "")
-        if "all tasks already completed" in current_msg or "all messages delivered" in current_msg:
-            return False
-        if row_count == 0 and message_received == 0:
-            return True
-
-    return False
-
 
 def backfill_daily_meetings_by_range(ctx: dict[str, Any]) -> dict[str, Any]:
     """Date-range fan-out: split date range into chunks, create fanout_run."""
@@ -547,33 +423,31 @@ def _date_range_fan_out(
 # ---------------------------------------------------------------------------
 
 def refresh_daily_meetings_yesterday(ctx: dict[str, Any]) -> dict[str, Any]:
-    """Resolve yesterday's date and trigger a single daily_meeting_range job."""
+    """Resolve yesterday's date and submit a single daily_meeting_range child job."""
     store = ctx["store"]
-    plugins = ctx["plugins"]
-    trigger_clients = ctx["trigger_clients"]
     parent_job_id = ctx["ingestion_job_id"]
-    callback_base_url = ctx["callback_base_url"]
+    job_service = ctx.get("job_service")
+    if job_service is None:
+        store.mark_job(parent_job_id, status="failed", error="job_service not available")
+        return {"total": 1, "succeeded": 0, "failed": 1, "error": "job_service not available"}
 
     yesterday = datahub_yesterday().isoformat()
     child_params = {"startDate": yesterday, "endDate": yesterday}
+    try:
+        result = job_service.submit_command(
+            "refresh_daily_meetings_by_range",
+            child_params,
+            source="scheduler",
+            parent_job_id=parent_job_id,
+        )
+    except Exception as exc:
+        store.mark_job(parent_job_id, status="failed", error=str(exc))
+        return {"total": 1, "succeeded": 0, "failed": 1, "error": str(exc)}
 
-    # Find child command
-    child_cmd, child_plugin, client, error = _find_child_command_and_client(
-        plugins, "refresh_daily_meetings_by_range", trigger_clients,
-    )
-    if error:
-        store.mark_job(parent_job_id, status="failed", error=error)
-        return {"total": 1, "succeeded": 0, "failed": 1, "error": error}
-
-    downloader_job_type = child_cmd.trigger.get("job_type")
-
-    job_id, status, err = _run_child_job(
-        store, child_plugin, client, downloader_job_type,
-        "refresh_daily_meetings_by_range", child_params, parent_job_id, callback_base_url,
-        callback_headers=ctx.get("callback_headers"),
-    )
-
-    result = {"total": 1, "succeeded": 0 if err else 1, "failed": 1 if err else 0,
-              "items": [{"params": child_params, "ingestion_job_id": job_id, "status": status}]}
-    store.mark_job(parent_job_id, status="succeeded" if not err else "failed", result=result)
-    return result
+    payload = {"total": 1, "items": [{
+        "params": child_params,
+        "ingestion_job_id": result.ingestion_job_id,
+        "status": result.status,
+    }]}
+    store.mark_job(parent_job_id, status="running", result=payload)
+    return {"status": "running", **payload}

@@ -1,11 +1,13 @@
 # DataCollectorHub MVP 目标架构
 
-> 文档状态：重构目标架构基线
+> 文档状态：目标架构基线（2026-12 与实现校准）
 > 适用仓库：`DataCollectorHub` / `data-collector-hub`
 > 适用阶段：MVP 重构版
 > 架构模式：`core + plugin`
-> 核心入库契约：`DataHub TableBatch v1`
+> 核心入库契约：`DataHub TableBatch v1`（`batch_version` 字段，当前支持 `v1`）
 > 核心存储：SQLite + response-aligned business tables
+>
+> **实现状态说明**：本文描述目标架构。2026-12 加固后，采集计划、瞬态错误关键字、查询路由等已由 `plugin.yaml` 声明；API Key 为 fail-closed；schema 缺失列在启动时自动迁移。历史示例已更新为当前表名/路由名，但具体字段仍以 `plugins/dcp/plugin.yaml` 和 `tables.yaml` 为准。
 
 本文档是 DataCollectorHub 的目标架构文档，可独立阅读。读者不需要了解历史讨论，也不需要依赖 downloader-dcp、dcp_sdk 或旧版文档，即可理解 DataCollectorHub MVP 的目标架构。
 
@@ -79,7 +81,7 @@ MVP 不建立独立 contract 仓库，不发布共享 contract package。
 ```text
 1. 本文档。
 2. DataCollectorHub core 中的 TableBatch v1 model / schema / validator。
-3. DataCollectorHub tests/fixtures 中的 TableBatch v1 样例。
+3. DataCollectorHub tests/unit 与 tests/integration 中的 TableBatch v1 样例。
 4. DataCollectorHub /ingestion/v1/table-batches 的校验逻辑。
 ```
 
@@ -251,10 +253,10 @@ core.query_router / Admin API / UI
 |---|---|---|
 | 插件发现与加载 | 负责 | 提供文件和元数据 |
 | dataset 注册 | 聚合、校验、索引 | 声明 |
-| table schema | 校验、建表、迁移检查 | 声明 |
+| table schema | 校验、建表、缺失列迁移 | 声明 |
 | write_mode | 执行 | 声明 |
 | 主键 / 索引 / scope | 执行建表与写入约束 | 声明 |
-| schedule | 执行调度 | 声明调度计划 |
+| schedule | 执行调度 | 在 `plugin.yaml` 的 `plans` 中声明计划 |
 | external trigger | 执行通用 HTTP / command 调用 | 声明调用目标、参数模板 |
 | downloader-dcp 细节 | 不包含 | DCP plugin 可以声明 `/sync` 调用方式 |
 | TableBatch v1 校验 | 负责 | 不负责 |
@@ -449,16 +451,15 @@ MVP 查询 API 只查询已落库数据，不实时反向调用 downloader，也
 职责：
 
 ```text
-1. GET /health。
-2. GET /metadata。
-3. GET /schemas。
-4. GET /schemas/{table_name}。
-5. GET /ingestion/v1/jobs。
-6. GET /ingestion/v1/jobs/{ingestion_job_id}。
-7. GET /ingestion/v1/messages。
-8. GET /ingestion/v1/messages/{message_id}。
-9. GET /ingestion/v1/table-writes。
-10. GET /plugins。
+1. GET /health、GET /health/ready（公开）。
+2. GET /metadata、GET /plugins、GET /schemas、GET /schemas/{table_name}（query scope）。
+3. GET /ingestion/v1/jobs、/jobs/summary、/jobs/{id}、/jobs/{id}/children、/jobs/{id}/fanout（admin scope）。
+4. GET /ingestion/v1/messages、/messages/{message_id}、/table-writes（admin scope）。
+5. POST /admin/api-keys、GET /admin/api-keys、DELETE /admin/api-keys/{key_id}（admin scope）。
+6. GET /admin/schedules/plans、/plans/{name}、/runs、/runs/{id}（admin scope）。
+7. PUT /admin/schedules/plans/{name}/enabled、POST /admin/schedules/plans/{name}/run（admin scope）。
+8. GET /ops（HTML；页面内 API 调用需要 admin key）。
+9. GET /api/v1/ops/table-stats?table=<registered_table>（admin scope）。
 ```
 
 ---
@@ -500,8 +501,10 @@ plugins/{plugin_id}/
 3. connector
 4. commands
 5. normalizers
-6. scope_mappings
-7. query_routes
+6. plans（计划名称、调度类型/时间、时区、步骤）
+7. transient_error_keywords（插件自定义可重试错误关键字）
+8. scope_mappings
+9. query_routes
 ```
 
 示例：
@@ -543,18 +546,31 @@ commands:
 
 normalizers:
   - source_table: dcp_plan_sgcc_year
-    targets: [dcp_plan_projects, dcp_plan_single_projects]
+    targets: [dcp_plan_year_project, dcp_plan_year_single_project]
     handler: dcp.normalizers:normalize_plan_sgcc_year
 
   - source_table: dcp_plan_progress
-    targets: [dcp_plan_project_progress, dcp_plan_single_project_progress, dcp_plan_bidding_section_progress]
+    targets: [dcp_plan_project_progress, dcp_plan_single_project_progress, dcp_plan_bidsection_progress]
     handler: dcp.normalizers:normalize_plan_progress
+
+plans:
+  - name: dcp_daily_update
+    schedule_type: daily
+    schedule_time: "02:00"
+    timezone: Asia/Shanghai
+    enabled: false
+    wait_timeout_seconds: 7200
+    poll_interval_seconds: 5
+    steps:
+      - {command: refresh_annual_plans_current, params: {}, wait_for_terminal: true}
+
+transient_error_keywords: [session_expired, dcp_client_expired, slot_unavailable]
 
 scope_mappings: []
 
 query_routes:
   - path: /api/v1/plan/projects
-    table: dcp_plan_projects
+    table: dcp_plan_year_project
     query_filters:
       year: year
       prjCode: prjCode
@@ -562,7 +578,7 @@ query_routes:
     max_limit: 1000
 
   - path: /api/v1/project/towers
-    table: dcp_tower
+    table: dcp_project_tower
     query_filters:
       singleProjectCode: singleProjectCode
     default_limit: 200
@@ -589,7 +605,7 @@ query_routes:
 version: 6
 
 tables:
-  dcp_plan_projects:
+  dcp_plan_year_project:
     dataset_key: plan_sgcc_year
     description: DCP plan yearPlanView project-level records, extracted by normalizer.
     write_mode: upsert
@@ -606,7 +622,7 @@ tables:
       buildUnitCode: {type: string, nullable: true}
       buildUnitName: {type: string, nullable: true}
 
-  dcp_tower:
+  dcp_project_tower:
     dataset_key: tower
     description: DCP tower details by single project from project.towerDetails API.
     write_mode: upsert
@@ -771,7 +787,7 @@ POST /ingestion/v1/table-batches
   "payload_hash": "sha256:...",
   "tables": [
     {
-      "table_name": "dcp_plan_projects",
+      "table_name": "dcp_plan_year_project",
       "scope_values": {
         "year": "2026"
       },
@@ -928,14 +944,16 @@ payload_hash
 
 | 错误场景 | error_code | HTTP |
 |---|---|---|
-| payload 格式错误 | invalid_batch | 400 |
-| 缺少必填字段 | missing_required_field | 422 |
+| payload 格式错误（Pydantic） | validation_failed | 422 |
+| 缺少必填字段（服务层） | missing_required_field | 422 |
+| 空 tables | invalid_batch | 422 |
 | 未注册 dataset_key | unknown_dataset | 422 |
 | 未注册 table_name | unknown_table | 422 |
 | table 不属于 dataset | table_dataset_mismatch | 422 |
 | schema mismatch | schema_mismatch | 422 |
 | 缺少 primary_key 字段 | missing_primary_key | 422 |
 | 缺少 scope_values | missing_scope_values | 422 |
+| scope 值与行内值不一致 | scope_mismatch | 422 |
 | payload_hash 冲突 | payload_hash_conflict | 409 |
 | idempotency_key 冲突 | idempotency_conflict | 409 |
 | 数据库写入失败 | storage_error | 500 |
@@ -1009,6 +1027,7 @@ CREATE TABLE ingestion_messages (
   dataset_key TEXT NOT NULL,
   scope_key TEXT,
   payload_hash TEXT NOT NULL,
+  content_hash TEXT,
   status TEXT NOT NULL,
   table_count INTEGER DEFAULT 0,
   row_count INTEGER DEFAULT 0,
@@ -1020,6 +1039,8 @@ CREATE TABLE ingestion_messages (
   updated_at TEXT
 );
 ```
+
+成功写入后 `received_payload_json` 会被清空；失败批次保留原始载荷用于排障。`content_hash` 由服务端计算，用于识别内容冲突。
 
 #### 7.1.4 table_writes
 
@@ -1057,6 +1078,14 @@ CREATE TABLE schema_versions (
 );
 ```
 
+启动时 `init_schema()` 会：
+
+1. 为业务表补齐 registry 中新增的列（`ALTER TABLE ... ADD COLUMN`）。
+2. 将当前版本写入 `schema_versions` 并设为唯一 `active = 1`；旧版本置 `active = 0`。
+3. `checksum` 基于 registry JSON 计算，用于检测同版本下的 schema 漂移。
+
+`ingestion_messages` 增加 `content_hash`，由服务端对规范化后的 dataset/table/scope/rows 计算；`payload_hash` 保留为 producer 声明值，用于对账和兼容旧数据。
+
 #### 7.1.6 业务表通用入库元数据列
 
 每张业务表由 plugin `tables.yaml` 声明，core.storage 动态生成 DDL。业务表自动附加以下入库元数据列：
@@ -1077,7 +1106,7 @@ _ingest_updated_at    TEXT
 ```text
 append 表对 (_ingest_message_id, _ingest_row_index) 建唯一约束。
 upsert / replace_scope 表根据业务 primary_key 建唯一约束。
-未注册的溢出字段可存入 `not_registered_fields`（json 类型），由 plugin 在 tables.yaml 中按需声明 `extra` 列。
+未注册的溢出字段存入业务表声明的 `unknown_fields`（json 类型）；`extra` 作为旧插件兼容别名。
 ```
 
 > 所有时间戳均由 Python 侧通过 `core/time_utils.py` 使用北京时间（Asia/Shanghai）写入，不使用 SQLite 侧的时间默认值。
@@ -1092,7 +1121,7 @@ upsert / replace_scope 表根据业务 primary_key 建唯一约束。
 1. 一个稳定业务 API / 响应结构对应一张本地表。
 2. 响应中的主要字段展开为表字段。
 3. 不以 raw JSON 作为主要业务查询模型。
-4. 未注册的溢出字段可存入 `not_registered_fields`（json 类型），或由 plugin 在 tables.yaml 中声明 `extra` 列。
+4. 未注册的溢出字段存入 `unknown_fields`（json 类型）；`extra` 为兼容别名。
 5. 表结构、主键、索引、写入模式由 plugin 声明。
 6. 表创建、校验、写入由 core 执行。
 ```
@@ -1133,11 +1162,14 @@ MVP 的 DCP 表清单由 `plugins/dcp/tables.yaml` 决定。当前已验证的�
 
 ```text
 GET /health
+GET /health/ready
 GET /metadata
 GET /plugins
 GET /schemas
 GET /schemas/{table_name}
 ```
+
+认证为 fail-closed：除 `/`、`/health`、`/health/ready`、`/ops` 页面外，其余接口均要求 `X-API-Key`。缺失/无效 key 返回 401，scope 不足返回 403。
 
 ### 8.2 触发 API
 
@@ -1188,16 +1220,18 @@ GET  /ingestion/v1/messages/{message_id}
 GET  /ingestion/v1/table-writes
 ```
 
+`TableBatch v1` 顶层字段：`batch_version`（当前仅 `v1`）、`message_id`、`idempotency_key`、`downloader_job_id`、`collect_run_id`、`dataset_key`、`scope_key`、`payload_hash`、`tables`。服务端会对规范化后的内容计算 `content_hash`，用于冲突检测；`payload_hash` 保留为 producer 声明值。
+
 ### 8.4 查询 API
 
-查询 API 由 plugin `query_routes` 动态注册。
+查询 API 由 plugin `query_routes` 动态注册，返回 `{items,total,limit,offset}`。`limit` 由 `Query(ge=1, le=max_limit)` 校验；非法值返回 422。
 
 示例：
 
 ```text
-GET /api/v1/plan/year-plan-view?planYear=2026
-GET /api/v1/plan/progress-management?planYear=2026
-GET /api/v1/safety/daily-meetings?dateRange=2026-06-01..2026-06-04
+GET /api/v1/plan/projects?year=2026
+GET /api/v1/plan/project-progress?prjCode=XXXX
+GET /api/v1/safety/daily-meetings?date=2026-06-01
 ```
 
 MVP 查询 API 只查询本地已入库数据。
@@ -1223,10 +1257,10 @@ MVP 查询 API 只查询本地已入库数据。
 - `downloader_job_id` naming biased toward downloader (cosmetic, low priority)
 - ~~Fan-out serial wait per child~~: RESOLVED — persisted fan-out scheduler with configurable `max_concurrency` (890-day backfill: 3.7x speedup)
 - SQLite MVP: single-writer, no concurrent access (local dev only)
-- DCP session/WAF expiry requires manual downloader restart (high operational burden)
-- 8000 ops UI is the long-term direction for operations monitoring
-- command → service abstraction not yet started
-- Query routes not configured for all tables (some return 404)
+- DCP session/WAF expiry is mitigated by plugin-declared `transient_error_keywords` + fan-out transient retry; beyond the retry budget manual intervention is still required
+- /ops 是当前运维监控入口
+- command → service 抽象已完成（`JobService` 统一触发/重试）
+- 查询路由覆盖 12 张业务表；仅注册表可查，未注册表返回 404
 - Fan-out auto-retry limited to one attempt; persistent failures still require manual intervention
 
 ---
@@ -1271,9 +1305,6 @@ DataCollectorHub/
 │       │   ├── schedules.py
 │       │   ├── auth.py
 │       │   └── query.py
-│       │
-│       └── admin/
-│           └── views.py
 │
 ├── plugins/
 │   └── dcp/
@@ -1284,19 +1315,22 @@ DataCollectorHub/
 │       └── normalizers.py
 │
 ├── tests/
-│   ├── unit/                  # Pure logic, no external dependencies
-│   ├── integration/           # SQLite/Store but no external services
-│   └── fixtures/              # Shared test fixtures
+│   ├── unit/                  # Pure logic + plugin asset checks
+│   └── integration/           # SQLite/Store but no external services
 │
 ├── scripts/
-│   ├── backup_sqlite.py       # SQLite online backup
+│   ├── backup_sqlite.py       # SQLite online backup + integrity_check
+│   ├── create_api_key.py      # Bootstrap/emergency API key creation
 │   ├── mvp_check_env.py       # Environment variable completeness check
-│   └── mvp_smoke_check.py     # MVP smoke verification
+│   └── mvp_smoke_check.py     # MVP smoke verification (9 checks)
 │
 ├── docs/
-│   ├── MVP_ARCHITECTURE.md
-│   └── devlog/
+│   ├── devlog/
+│   └── runbook/
 │
+├── MVP_ARCHITECTURE.md
+├── SQLite-Single-Writer.md
+├── run.py
 └── pyproject.toml
 ```
 

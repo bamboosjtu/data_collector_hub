@@ -27,15 +27,22 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = backup_dir / f"datahub_{timestamp}.sqlite"
 
+    src = dst = None
     try:
         src = sqlite3.connect(str(db_path))
         dst = sqlite3.connect(str(backup_path))
         src.backup(dst)
-        dst.close()
-        src.close()
+        result = dst.execute("PRAGMA integrity_check").fetchone()
+        if not result or result[0] != "ok":
+            raise RuntimeError(f"backup integrity_check failed: {result}")
     except Exception as exc:
         print(f"Error: backup failed: {exc}", file=sys.stderr)
         sys.exit(1)
+    finally:
+        if dst is not None:
+            dst.close()
+        if src is not None:
+            src.close()
 
     if not backup_path.exists() or backup_path.stat().st_size == 0:
         print("Error: backup file is missing or empty", file=sys.stderr)

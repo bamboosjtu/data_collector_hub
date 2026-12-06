@@ -6,17 +6,15 @@ No external dependencies — vanilla HTML/CSS/JS calling existing API endpoints.
 
 from __future__ import annotations
 
+from contextlib import closing
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
-from src.datahub.core.plugin_loader import find_command
-from src.datahub.core.specs import PluginSpec
 from src.datahub.storage.sqlite import DataHubStore
 
 from .auth import require_scope
-
 
 _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -242,11 +240,13 @@ select{height:30px}
 </div>
 
 <div id="confirm-container"></div>
+<div id="toasts"></div>
 
 <script>
 const API = '';
 const KEY = localStorage.getItem('datahub_api_key') || '';
-const headers = {'X-API-Key': KEY, 'Content-Type': 'application/json'};
+const headers = {'Content-Type': 'application/json'};
+if (KEY) headers['X-API-Key'] = KEY;
 
 if (!KEY) {
   document.addEventListener('DOMContentLoaded', function() {
@@ -263,7 +263,7 @@ if (!KEY) {
 const RETRYABLE = new Set(['failed','partial','cancelled']);
 let _currentTab = 'commands';
 
-function esc(s) { return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function esc(s) { return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function jsArg(v) { return esc(JSON.stringify(v||'')); }
 function htmlJson(s) { return esc(fmtJson(s)); }
 function fmtJson(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s || '-'; } }
@@ -860,11 +860,7 @@ loadCommands();
 </html>"""
 
 
-def build_ops_router(
-    *,
-    store: DataHubStore,
-    plugins: list[PluginSpec],
-) -> APIRouter:
+def build_ops_router(*, store: DataHubStore) -> APIRouter:
     router = APIRouter()
 
     @router.get("/ops", response_class=HTMLResponse)
@@ -873,32 +869,24 @@ def build_ops_router(
 
     @router.get("/api/v1/ops/table-stats", dependencies=[Depends(require_scope(store, "admin"))])
     def table_stats(table: str) -> dict[str, Any]:
-        """Get row count and last updated time for a business table."""
-        import sqlite3
-
-        row_count = -1
-        last_updated = None
-
+        """Get row count and last updated time for a registered business table."""
         try:
-            with sqlite3.connect(store.db_path) as conn:
-                conn.row_factory = sqlite3.Row
-                row = conn.execute(f"SELECT COUNT(*) as cnt FROM [{table}]").fetchone()
-                row_count = row["cnt"] if row else 0
-        except Exception:
-            pass
+            store.registry.require_table(table)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        try:
-            with sqlite3.connect(store.db_path) as conn:
-                conn.row_factory = sqlite3.Row
-                row = conn.execute(
-                    "SELECT MAX(im.created_at) as last_updated FROM ingestion_messages im "
-                    "JOIN table_writes tw ON im.message_id = tw.message_id "
-                    "WHERE tw.table_name = ?",
-                    (table,),
-                ).fetchone()
-                last_updated = row["last_updated"] if row else None
-        except Exception:
-            pass
+        from src.datahub.storage.ddl import quote_ident
+
+        with closing(store.connect()) as conn:
+            row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {quote_ident(table)}").fetchone()
+            row_count = int(row["cnt"]) if row else 0
+            row = conn.execute(
+                "SELECT MAX(im.created_at) AS last_updated FROM ingestion_messages im "
+                "JOIN table_writes tw ON im.message_id = tw.message_id "
+                "WHERE tw.table_name = ?",
+                (table,),
+            ).fetchone()
+            last_updated = row["last_updated"] if row else None
 
         return {"table": table, "row_count": row_count, "last_updated": last_updated}
 

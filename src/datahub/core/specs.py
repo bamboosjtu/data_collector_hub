@@ -35,6 +35,16 @@ class QueryRouteSpec:
 
 
 @dataclass(frozen=True)
+class PlanSpec:
+    name: str
+    schedule_type: str = "manual"
+    schedule_time: str | None = None
+    timezone: str = "Asia/Shanghai"
+    enabled: bool = False
+    config: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ScopeMapping:
     table: str
     map: dict[str, str] = field(default_factory=dict)
@@ -43,7 +53,7 @@ class ScopeMapping:
 @dataclass(frozen=True)
 class ConnectorSpec:
     type: str
-    base_url: str
+    base_url: str = ""
     timeout_seconds: int = 30
 
 
@@ -63,6 +73,8 @@ class PluginSpec:
     query_routes: tuple[QueryRouteSpec, ...] = ()
     scope_mappings: tuple[ScopeMapping, ...] = ()
     normalizers: tuple[NormalizerSpec, ...] = ()
+    plans: tuple[PlanSpec, ...] = ()
+    transient_error_keywords: tuple[str, ...] = ()
     tables_path: Path | None = None
 
 

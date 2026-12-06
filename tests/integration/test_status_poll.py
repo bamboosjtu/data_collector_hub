@@ -3,24 +3,17 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
-import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
-from src.datahub.core.registry import SchemaRegistry, TableSpec, ColumnSpec
+from src.datahub.core.registry import ColumnSpec, SchemaRegistry, TableSpec
 from src.datahub.core.trigger_runtime import (
     ExternalSyncClient,
-    poll_downloader_jobs,
-    _extract_producer_result,
     _aggregate_parent_jobs,
-    _DOWNLOADER_STATUS_MAP,
-    _TERMINAL_STATUSES,
+    _extract_producer_result,
+    poll_downloader_jobs,
 )
-from src.datahub.storage.ddl import create_metadata_tables
 from src.datahub.storage.sqlite import DataHubStore
 
 # Use project-local temp dir to avoid Windows permission issues with system temp
@@ -159,7 +152,7 @@ class TestPollDownloaderJobs:
             "collect_failed": 2,
         }
 
-        summary = poll_downloader_jobs(store, {"dcp": client})
+        poll_downloader_jobs(store, {"dcp": client})
         job = store.get_job("job_3")
         assert job["status"] == "partial"
 
@@ -180,13 +173,14 @@ class TestPollDownloaderJobs:
         with store.connect() as conn:
             _insert_job(conn, job_id="job_5", producer_job_id="dl_5", status="accepted")
             # Manually set started_at to 31 minutes ago (Beijing time)
-            from src.datahub.core.time_utils import datahub_now
             from datetime import timedelta
+
+            from src.datahub.core.time_utils import datahub_now
             stale_time = (datahub_now() - timedelta(seconds=1860)).strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute("UPDATE ingestion_jobs SET started_at = ? WHERE ingestion_job_id = 'job_5'", (stale_time,))
+            conn.execute("UPDATE ingestion_jobs SET started_at = ?, updated_at = ? WHERE ingestion_job_id = 'job_5'", (stale_time, stale_time))
 
         client = MagicMock(spec=ExternalSyncClient)
-        client.get_job_status.return_value = {"status": "running"}
+        client.get_job_status.return_value = None
 
         summary = poll_downloader_jobs(store, {"dcp": client}, stale_threshold_seconds=1800)
         assert summary["stale"] == 1
@@ -194,6 +188,27 @@ class TestPollDownloaderJobs:
         job = store.get_job("job_5")
         assert job["status"] == "failed"
         assert "stale" in (job["error"] or "")
+
+    def test_active_long_job_is_not_stale(self):
+        """A producer-reported running job is heartbeated even if started long ago."""
+        store = _make_store("poll_active_long")
+        with store.connect() as conn:
+            _insert_job(conn, job_id="job_active", producer_job_id="dl_active", status="accepted")
+            from datetime import timedelta
+
+            from src.datahub.core.time_utils import datahub_now
+            stale_time = (datahub_now() - timedelta(seconds=7200)).strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                "UPDATE ingestion_jobs SET started_at = ?, updated_at = ? WHERE ingestion_job_id = 'job_active'",
+                (stale_time, stale_time),
+            )
+
+        client = MagicMock(spec=ExternalSyncClient)
+        client.get_job_status.return_value = {"status": "running"}
+
+        summary = poll_downloader_jobs(store, {"dcp": client}, stale_threshold_seconds=1800)
+        assert summary["stale"] == 0
+        assert store.get_job("job_active")["status"] == "running"
 
     def test_downloader_unreachable_skips(self):
         """If downloader is unreachable, skip without error."""
@@ -217,8 +232,9 @@ class TestPollDownloaderJobs:
             _insert_job(conn, job_id="parent_stale", producer_job_id="dl_ps", status="running")
             _insert_job(conn, job_id="child_stale", producer_job_id="dl_cs", status="running", parent_job_id="parent_stale")
             # Set parent started_at to 31 minutes ago (Beijing time)
-            from src.datahub.core.time_utils import datahub_now
             from datetime import timedelta
+
+            from src.datahub.core.time_utils import datahub_now
             stale_time = (datahub_now() - timedelta(seconds=1860)).strftime("%Y-%m-%d %H:%M:%S")
             conn.execute("UPDATE ingestion_jobs SET started_at = ? WHERE ingestion_job_id = 'parent_stale'", (stale_time,))
 
@@ -236,13 +252,14 @@ class TestPollDownloaderJobs:
         store = _make_store("poll_standalone_stale")
         with store.connect() as conn:
             _insert_job(conn, job_id="standalone_stale", producer_job_id="dl_ss", status="running")
-            from src.datahub.core.time_utils import datahub_now
             from datetime import timedelta
+
+            from src.datahub.core.time_utils import datahub_now
             stale_time = (datahub_now() - timedelta(seconds=1860)).strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute("UPDATE ingestion_jobs SET started_at = ? WHERE ingestion_job_id = 'standalone_stale'", (stale_time,))
+            conn.execute("UPDATE ingestion_jobs SET started_at = ?, updated_at = ? WHERE ingestion_job_id = 'standalone_stale'", (stale_time, stale_time))
 
         client = MagicMock(spec=ExternalSyncClient)
-        client.get_job_status.return_value = {"status": "running"}
+        client.get_job_status.return_value = None
 
         summary = poll_downloader_jobs(store, {"dcp": client}, stale_threshold_seconds=1800)
         assert summary["stale"] == 1

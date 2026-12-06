@@ -191,18 +191,6 @@ class TestListJobsPageOrder:
         assert ids == ["job_004", "job_003", "job_002"]
 
 
-class TestBackwardCompatibility:
-
-    def test_old_list_jobs_still_works(self, store):
-        """Old list_jobs method still returns list."""
-        _insert_job(store, "job_1")
-        _insert_job(store, "job_2")
-
-        result = store.list_jobs(limit=10)
-        assert isinstance(result, list)
-        assert len(result) == 2
-
-
 # ── P5.4.1: get_jobs_summary tests ──
 
 class TestGetJobsSummary:

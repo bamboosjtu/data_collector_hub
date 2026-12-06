@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.settings import Settings
@@ -20,7 +21,7 @@ def build_health_router(registry: SchemaRegistry, *, store: DataHubStore, settin
         return {"status": "ok", "service": "datahub", "schema_version": registry.version}
 
     @router.get("/health/ready")
-    def health_ready(request: Request) -> dict[str, Any]:
+    def health_ready(request: Request):
         db_status = "ok"
         try:
             with store.connect() as conn:
@@ -29,19 +30,21 @@ def build_health_router(registry: SchemaRegistry, *, store: DataHubStore, settin
             logger.exception("readiness DB check failed")
             db_status = "error"
 
-        fanout_stop = getattr(request.app.state, "fanout_scheduler_stop", None)
-        fanout_status = "running" if fanout_stop is not None and not fanout_stop.is_set() else "unknown"
+        fanout_thread = getattr(request.app.state, "fanout_scheduler_thread", None)
+        fanout_status = "running" if fanout_thread is not None and fanout_thread.is_alive() else "unknown"
 
-        status = "degraded" if db_status == "error" else "ok"
-        return {
-            "status": status,
+        payload: dict[str, Any] = {
+            "status": "degraded" if db_status == "error" else "ok",
             "db": db_status,
             "tables": len(registry.tables),
             "scheduler_enabled": settings.collection_scheduler_enabled,
-            "daily_dcp_refresh_enabled": settings.daily_dcp_refresh_enabled,
             "fanout_scheduler": fanout_status,
-            "db_path": str(store.db_path),
         }
+        if settings.dev_mode:
+            payload["db_path"] = str(store.db_path)
+        if db_status == "error":
+            return JSONResponse(status_code=503, content=payload)
+        return payload
 
     @router.get("/")
     def root() -> dict[str, Any]:

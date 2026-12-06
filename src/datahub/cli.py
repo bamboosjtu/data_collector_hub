@@ -15,9 +15,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError
-
+from urllib.request import Request, urlopen
 
 DEFAULT_BASE = "http://localhost:8000"
 DEFAULT_KEY = "dev-admin-key"

@@ -18,6 +18,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from src.datahub.core.services.job_service import JobService, JobServiceError
+from src.datahub.core.specs import PlanSpec
 from src.datahub.core.time_utils import datahub_now, datahub_now_text, datahub_today, datahub_yesterday
 from src.datahub.storage.sqlite import DataHubStore
 
@@ -60,52 +61,6 @@ def resolve_plan_params(params: Any) -> Any:
     return params
 
 
-# ---------------------------------------------------------------------------
-# Default plan configs
-# ---------------------------------------------------------------------------
-
-DCP_INITIAL_FULL_LOAD_CONFIG = {
-    "description": "DCP 初始化全量采集",
-    "wait_timeout_seconds": 28800,
-    "poll_interval_seconds": 5,
-    "steps": [
-        {"command": "refresh_annual_plans_history", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_plan_progress", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_dept_key_personnel", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_towers_for_all_plan_projects", "params": {"years": [2024, 2025, 2026], "max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "refresh_substations_for_all_plan_projects", "params": {"years": [2024, 2025, 2026], "max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "refresh_line_sections_for_all_plan_projects", "params": {"years": [2024, 2025, 2026], "max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "backfill_daily_meetings_by_range", "params": {"startDate": "2024-01-01", "endDate": "$yesterday", "chunk_days": 1, "max_concurrency": 5}, "wait_for_terminal": True},
-    ],
-}
-
-DCP_DAILY_UPDATE_CONFIG = {
-    "description": "DCP 每日增量更新",
-    "wait_timeout_seconds": 7200,
-    "poll_interval_seconds": 5,
-    "steps": [
-        {"command": "refresh_annual_plans_current", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_plan_progress", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_dept_key_personnel", "params": {}, "wait_for_terminal": True},
-        {"command": "refresh_towers_for_current_plan_projects", "params": {"max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "refresh_substations_for_current_plan_projects", "params": {"max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "refresh_line_sections_for_current_plan_projects", "params": {"max_concurrency": 5}, "wait_for_terminal": True},
-        {"command": "backfill_daily_meetings_by_range", "params": {"startDate": "$today", "endDate": "$today", "chunk_days": 1, "max_concurrency": 5}, "wait_for_terminal": True},
-    ],
-}
-
-# Legacy plan steps (kept for backward compat with existing DB records)
-DAILY_DCP_REFRESH_STEPS = [
-    {"command": "refresh_annual_plans_current", "params": {}, "wait_for_terminal": True},
-    {"command": "refresh_plan_progress", "params": {}, "wait_for_terminal": True},
-    {"command": "refresh_dept_key_personnel", "params": {}, "wait_for_terminal": True},
-    {"command": "refresh_towers_for_current_plan_projects", "params": {}, "wait_for_terminal": True},
-    {"command": "refresh_substations_for_current_plan_projects", "params": {}, "wait_for_terminal": True},
-    {"command": "refresh_line_sections_for_current_plan_projects", "params": {}, "wait_for_terminal": True},
-    {"command": "backfill_daily_meetings_by_range", "params": {"startDate": "$today", "endDate": "$today", "chunk_days": 1}, "wait_for_terminal": True},
-]
-
-
 class CollectionPlanError(Exception):
     """Raised when a collection plan operation fails."""
 
@@ -130,64 +85,43 @@ class CollectionPlanService:
         *,
         store: DataHubStore,
         job_service: JobService,
-        recent_days: int = 3,
+        plans: tuple[PlanSpec, ...] = (),
     ):
         self._store = store
         self._job_service = job_service
-        self._recent_days = recent_days
+        self._plans = tuple(plans)
 
     # ── Plan CRUD ────────────────────────────────────────────────
 
     def seed_default_plans(self) -> None:
-        """Seed the built-in collection plans if they don't exist.
-
-        Creates:
-        - dcp_initial_full_load: manual, disabled
-        - dcp_daily_update: daily 02:00, disabled
-        - daily_dcp_refresh: legacy, kept if already exists
-        """
-        # Seed dcp_initial_full_load
-        if not self._store.get_scheduled_plan("dcp_initial_full_load"):
+        """Seed the plans declared by loaded plugins, without overwriting existing rows."""
+        for plan in self._plans:
+            if self._store.get_scheduled_plan(plan.name):
+                continue
             self._store.upsert_scheduled_plan(
-                plan_name="dcp_initial_full_load",
-                enabled=0,
-                schedule_type="manual",
-                schedule_time=None,
-                timezone="Asia/Shanghai",
-                config_json=json.dumps(DCP_INITIAL_FULL_LOAD_CONFIG, ensure_ascii=False),
+                plan_name=plan.name,
+                enabled=1 if plan.enabled else 0,
+                schedule_type=plan.schedule_type,
+                schedule_time=plan.schedule_time,
+                timezone=plan.timezone,
+                config_json=json.dumps(plan.config, ensure_ascii=False),
             )
-            logger.info("seeded default plan: dcp_initial_full_load (disabled, manual)")
-
-        # Seed dcp_daily_update
-        if not self._store.get_scheduled_plan("dcp_daily_update"):
-            self._store.upsert_scheduled_plan(
-                plan_name="dcp_daily_update",
-                enabled=0,
-                schedule_type="daily",
-                schedule_time="02:00",
-                timezone="Asia/Shanghai",
-                config_json=json.dumps(DCP_DAILY_UPDATE_CONFIG, ensure_ascii=False),
-            )
-            logger.info("seeded default plan: dcp_daily_update (disabled, daily 02:00)")
-
-        # Seed legacy daily_dcp_refresh if not exists
-        if not self._store.get_scheduled_plan("daily_dcp_refresh"):
-            config = {
-                "steps": DAILY_DCP_REFRESH_STEPS,
-                "recent_days": self._recent_days,
-            }
-            self._store.upsert_scheduled_plan(
-                plan_name="daily_dcp_refresh",
-                enabled=0,
-                schedule_type="daily",
-                schedule_time="02:00",
-                timezone="Asia/Shanghai",
-                config_json=json.dumps(config, ensure_ascii=False),
-            )
-            logger.info("seeded default plan: daily_dcp_refresh (disabled, legacy)")
+            logger.info("seeded plan: %s (%s, enabled=%s)", plan.name, plan.schedule_type, plan.enabled)
 
     def get_plan(self, plan_name: str) -> dict[str, Any] | None:
         return self._store.get_scheduled_plan(plan_name)
+
+    def set_plan_enabled(self, plan_name: str, enabled: bool) -> dict[str, Any]:
+        plan = self._store.get_scheduled_plan(plan_name)
+        if plan is None:
+            raise CollectionPlanError("plan_not_found", f"plan {plan_name} not found")
+        next_run_at = None
+        if enabled and plan["schedule_type"] == "daily" and plan["schedule_time"]:
+            next_run_at = self._compute_next_daily_run(plan)
+        if not self._store.update_plan_enabled(plan_name, enabled, next_run_at):
+            raise CollectionPlanError("plan_not_found", f"plan {plan_name} not found")
+        updated = self._store.get_scheduled_plan(plan_name)
+        return updated or plan
 
     def list_plans(self) -> list[dict[str, Any]]:
         return self._store.list_scheduled_plans()
@@ -270,11 +204,15 @@ class CollectionPlanService:
         return StartPlanRunResult(run_id=run_id, status="running")
 
     def _execute_run(self, run_id: str, plan_name: str, source: str) -> None:
-        """Execute a plan run in the background.
+        """Execute a plan run in the background and always persist a terminal state."""
+        try:
+            self._execute_run_impl(run_id, plan_name, source)
+        except Exception as exc:
+            logger.exception("plan %s run %s crashed", plan_name, run_id)
+            self._store.update_scheduled_run(run_id, status="failed", error=f"executor crashed: {exc}")
 
-        Sequentially executes steps, updates step/run status, and computes
-        next_run_at when done.
-        """
+    def _execute_run_impl(self, run_id: str, plan_name: str, source: str) -> None:
+        """Execute a plan run; errors are caught by the public wrapper."""
         plan = self._store.get_scheduled_plan(plan_name)
         if not plan:
             self._store.update_scheduled_run(run_id, status="failed", error="plan not found during execution")
@@ -302,8 +240,9 @@ class CollectionPlanService:
                 )
                 continue
 
-            # Mark step running
+            # Mark step running and heartbeat the run.
             self._store.update_scheduled_run_step(step_id, status="running")
+            self._store.update_scheduled_run(run_id, status="running")
 
             try:
                 job_result = self._job_service.submit_command(
@@ -343,7 +282,7 @@ class CollectionPlanService:
                     timeout_msg = f"wait timeout after {step_timeout}s"
                     self._store.update_scheduled_run_step(
                         step_id, status="failed", error=timeout_msg,
-                        result_json=self._store._json(job_detail) if job_detail else None,
+                        result_json=json.dumps(job_detail, ensure_ascii=False, default=str) if job_detail else None,
                     )
                     run_status = "failed"
                     run_error = f"step {command_name} {timeout_msg}"
@@ -351,7 +290,7 @@ class CollectionPlanService:
                 else:
                     self._store.update_scheduled_run_step(
                         step_id, status=step_status, error=step_error,
-                        result_json=self._store._json(job_detail) if job_detail else None,
+                        result_json=json.dumps(job_detail, ensure_ascii=False, default=str) if job_detail else None,
                     )
                     if step_status == "failed":
                         run_status = "failed"
@@ -448,14 +387,11 @@ class CollectionPlanService:
         return "failed", True
 
     def mark_stale_runs(self, stale_seconds: int = 32400) -> int:
-        """Mark running scheduled_runs as failed if they've been running too long.
+        """Mark running scheduled_runs as failed if their heartbeat is too old.
 
-        This handles crash recovery: if the process restarts with stale running runs,
-        they get marked as failed so new runs can be triggered.
-
-        Default stale_seconds is 32400 (9 hours) to accommodate long-running
-        initial full load plans. Per-plan timeout is read from config_json
-        wait_timeout_seconds; stale cutoff is max(stale_seconds, plan_timeout + 3600).
+        Active executors refresh scheduled_runs.updated_at per step, so this is a
+        crash-recovery path rather than a wall-clock cap. Default stale_seconds
+        is 32400 (9 hours); per-plan timeout can extend the cutoff.
         """
         runs = self._store.list_scheduled_runs(limit=200)
         marked = 0
@@ -473,7 +409,8 @@ class CollectionPlanService:
                     plan_stale = max(stale_seconds, plan_timeout + 3600)
 
             cutoff = (datahub_now() - timedelta(seconds=plan_stale)).strftime("%Y-%m-%d %H:%M:%S")
-            if run["started_at"] and run["started_at"] < cutoff:
+            heartbeat = run.get("updated_at") or run.get("started_at")
+            if heartbeat and heartbeat < cutoff:
                 self._store.update_scheduled_run(run["run_id"], status="failed", error="stale run marked failed on restart")
                 marked += 1
         if marked:

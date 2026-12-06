@@ -20,36 +20,45 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from src.datahub.core.time_utils import datahub_now, datahub_now_text
+from src.datahub.core.time_utils import datahub_now_text
 
 logger = logging.getLogger(__name__)
 
 _TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "cancelled"})
 
-_TRANSIENT_KEYWORDS = (
+_GENERIC_TRANSIENT_KEYWORDS = (
     "session_expired",
     "recoverable",
-    "sgcc client is expired",
-    "dcp_client_expired",
     "timeout",
     "etimedout",
     "econnreset",
-    "slot_unavailable",
-    "runner_timeout",
 )
 
 _MAX_TRANSIENT_RETRIES = 2
 
 
-def _is_transient_child_failure(child_job: dict[str, Any]) -> bool:
-    """Check if a failed child job is a transient/recoverable failure."""
+def _is_transient_child_failure(child_job: dict[str, Any], extra_keywords: tuple[str, ...] = ()) -> bool:
+    """Check if a failed child job matches a generic or plugin-declared transient error."""
     texts: list[str] = []
     for key in ("error", "producer_status_json", "result_json"):
         val = child_job.get(key)
         if val:
             texts.append(str(val))
     combined = " ".join(texts).lower()
-    return any(kw in combined for kw in _TRANSIENT_KEYWORDS)
+    return any(kw in combined for kw in _GENERIC_TRANSIENT_KEYWORDS + tuple(extra_keywords))
+
+
+def _is_child_failed(child_job: dict[str, Any] | None) -> bool:
+    """Generic child failure policy (no data-source-specific string matching)."""
+    if child_job is None:
+        return True
+    if child_job.get("status") in ("failed", "cancelled"):
+        return True
+    if child_job.get("error"):
+        return True
+    if child_job.get("status") == "partial":
+        return not bool(child_job.get("row_count") or child_job.get("message_received"))
+    return False
 
 
 def _is_child_non_success(child_job: dict[str, Any]) -> bool:
@@ -70,6 +79,18 @@ def _get_child_retry_count(child_job: dict[str, Any]) -> int:
     return 0
 
 
+def _build_job_service(store, trigger_clients, plugins, callback_base_url, callback_headers):
+    from src.datahub.core.services.job_service import JobService
+
+    return JobService(
+        store=store,
+        plugins=plugins,
+        trigger_clients=trigger_clients,
+        callback_base_url=callback_base_url,
+        callback_headers=callback_headers,
+    )
+
+
 def start_fanout_scheduler(
     store,
     trigger_clients,
@@ -78,8 +99,9 @@ def start_fanout_scheduler(
     callback_base_url: str,
     callback_headers: dict[str, str] | None,
     tick_interval: float = 3.0,
-) -> threading.Event:
-    """Start the fan-out scheduler background thread. Returns a shutdown Event."""
+    job_service=None,
+) -> tuple[threading.Event, threading.Thread]:
+    """Start the fan-out scheduler background thread. Returns (shutdown event, thread)."""
     scheduler_id = f"hub-{os.getpid()}-{uuid4().hex[:8]}"
     shutdown = threading.Event()
 
@@ -93,6 +115,7 @@ def start_fanout_scheduler(
                     callback_base_url=callback_base_url,
                     callback_headers=callback_headers,
                     scheduler_id=scheduler_id,
+                    job_service=job_service,
                 )
             except Exception as exc:
                 logger.error("fanout scheduler tick error: %s", exc, exc_info=True)
@@ -100,7 +123,7 @@ def start_fanout_scheduler(
 
     thread = threading.Thread(target=loop, name="hub-fanout-scheduler", daemon=True)
     thread.start()
-    return shutdown
+    return shutdown, thread
 
 
 def fanout_scheduler_tick(
@@ -111,8 +134,11 @@ def fanout_scheduler_tick(
     callback_base_url: str,
     callback_headers: dict[str, str] | None,
     scheduler_id: str,
+    job_service=None,
 ) -> None:
     """Advance all running fanout_runs."""
+    if job_service is None:
+        job_service = _build_job_service(store, trigger_clients, plugins, callback_base_url, callback_headers)
     runs = store.get_running_fanout_runs(limit=50)
     for run in runs:
         try:
@@ -124,87 +150,25 @@ def fanout_scheduler_tick(
                 callback_base_url=callback_base_url,
                 callback_headers=callback_headers,
                 scheduler_id=scheduler_id,
+                job_service=job_service,
             )
         except Exception as exc:
             logger.error("fanout scheduler error for %s: %s", run["parent_job_id"], exc, exc_info=True)
 
 
-def _inplace_retry_child(
-    store, trigger_clients, plugins, run, item, child_job,
-    *,
-    callback_base_url: str,
-    callback_headers: dict[str, str] | None,
-) -> None:
-    """In-place retry a failed child job: reopen same job_id, bump __datahub, re-trigger."""
-    import json
-    from src.datahub.core.services.job_service import (
-        bump_internal_retry_meta,
-        strip_internal_params,
-    )
-    from src.datahub.core.plugin_loader import find_command, find_plugin_for_job
-    from src.datahub.core.trigger_runtime import new_producer_job_id
-
+def _inplace_retry_child(store, job_service, run, item) -> None:
+    """In-place retry a failed child job through the unified JobService."""
     child_job_id = item["child_job_id"]
-    child_command = run["child_command"]
-    command = find_command(plugins, child_command)
-    plugin = find_plugin_for_job(plugins, child_command)
-
-    if command is None or plugin is None:
-        store.update_fanout_item_terminal(item["id"], status="failed", error=f"child command not found: {child_command}")
-        return
-
-    params = json.loads(child_job.get("params_json") or "{}")
-    last_error = child_job.get("error")
-    params = bump_internal_retry_meta(params, reason="auto_non_success", last_error=last_error)
-
-    producer_job_id = new_producer_job_id(child_command, params, command)
-    store.reopen_job_for_retry(
-        child_job_id,
-        new_downloader_job_id=producer_job_id,
-        params_json=json.dumps(params, ensure_ascii=False),
-        source="retry",
-    )
-
-    business_params = strip_internal_params(params)
-    trigger_type = command.trigger.get("type", "downloader_sync")
-
-    if trigger_type == "plugin_handler":
-        from src.datahub.core.fan_out import build_handler_context, load_plugin_handler, run_handler_async
-        store.mark_job(child_job_id, status="running")
-        handler_path = command.trigger.get("handler")
-        handler = load_plugin_handler(handler_path, plugin_name=plugin.name)
-        ctx = build_handler_context(
-            store=store,
-            plugins=plugins,
-            trigger_clients=trigger_clients,
-            ingestion_job_id=child_job_id,
-            callback_base_url=callback_base_url,
-            callback_headers=callback_headers,
-            params=business_params,
-            command=command,
-            plugin=plugin,
+    try:
+        job_service.retry_job(child_job_id, source="retry", reason="auto_non_success")
+    except Exception:
+        logger.exception("fanout %s: in-place retry failed for child %s", run["parent_job_id"], child_job_id)
+        store.update_fanout_item_terminal(
+            item["id"],
+            status="failed",
+            error="inplace_retry_failed",
         )
-        run_handler_async(handler, ctx)
-    else:
-        client = trigger_clients.get(plugin.name)
-        downloader_job_type = command.trigger.get("job_type")
-        if client and downloader_job_type:
-            callback_url = f"{callback_base_url}/ingestion/v1/table-batches"
-            try:
-                response = client.sync(
-                    producer_job_id=producer_job_id,
-                    job_type=downloader_job_type,
-                    params=business_params,
-                    callback_url=callback_url,
-                    callback_headers=callback_headers,
-                )
-                store.mark_job(child_job_id, status=str(response.get("status") or "accepted"), producer_status=response)
-            except Exception as exc:
-                store.mark_job(child_job_id, status="failed", error=str(exc))
-        else:
-            store.mark_job(child_job_id, status="failed", error="no connector for auto-retry")
-
-    # Update fanout_item: same child_job_id, increment retry_count, clear error
+        return
     store.update_fanout_item_for_inplace_retry(item["id"])
 
 
@@ -217,8 +181,16 @@ def _advance_fanout_run(
     callback_base_url: str,
     callback_headers: dict[str, str] | None,
     scheduler_id: str,
+    job_service=None,
 ) -> None:
+    if job_service is None:
+        job_service = _build_job_service(store, trigger_clients, plugins, callback_base_url, callback_headers)
     parent_job_id = run["parent_job_id"]
+    transient_keywords = tuple(
+        keyword
+        for plugin in plugins
+        for keyword in plugin.transient_error_keywords
+    )
 
     # Claim lease
     if not store.claim_fanout_run(parent_job_id, scheduler_id, lease_seconds=30):
@@ -233,13 +205,12 @@ def _advance_fanout_run(
     for item in store.list_submitted_fanout_items(parent_job_id):
         child_job = store.get_job(item["child_job_id"])
         if child_job and child_job["status"] in _TERMINAL_STATUSES:
-            from plugins.dcp.fan_out import _is_child_failed
             failed = _is_child_failed(child_job)
             if failed:
                 child_retry_count = _get_child_retry_count(child_job)
 
                 # Transient failure: retry with backoff (up to _MAX_TRANSIENT_RETRIES)
-                if _is_transient_child_failure(child_job) and item.get("retry_count", 0) < _MAX_TRANSIENT_RETRIES:
+                if _is_transient_child_failure(child_job, transient_keywords) and item.get("retry_count", 0) < _MAX_TRANSIENT_RETRIES:
                     retry_count = item.get("retry_count", 0)
                     delay_seconds = 3 * (2 ** retry_count)
                     error_summary = (child_job.get("error") or "transient failure")[:200]
@@ -261,9 +232,7 @@ def _advance_fanout_run(
                         parent_job_id, item["child_job_id"], child_retry_count, child_job["status"],
                     )
                     try:
-                        _inplace_retry_child(store, trigger_clients, plugins, run, item, child_job,
-                                             callback_base_url=callback_base_url,
-                                             callback_headers=callback_headers)
+                        _inplace_retry_child(store, job_service, run, item)
                     except Exception as exc:
                         logger.exception(
                             "fanout %s: inplace retry failed for child %s, marking item failed",
@@ -324,12 +293,9 @@ def _advance_fanout_run(
         try:
             _submit_claimed_item(
                 store,
-                trigger_clients,
-                plugins,
+                job_service,
                 run,
                 item,
-                callback_base_url=callback_base_url,
-                callback_headers=callback_headers,
             )
         except Exception as exc:
             logger.exception("fanout %s: submit item %s failed", parent_job_id, item.get("id"))
@@ -357,51 +323,23 @@ def _cooldown_elapsed(last_submit_at: str | None, cooldown_seconds: float) -> bo
         return True
 
 
-def _submit_claimed_item(
-    store,
-    trigger_clients,
-    plugins,
-    run,
-    item,
-    *,
-    callback_base_url: str,
-    callback_headers: dict[str, str] | None,
-) -> None:
-    """Submit a claimed fanout_item as a child job."""
-    from plugins.dcp.fan_out import _run_child_job
-    from src.datahub.core.plugin_loader import find_command, find_plugin_for_job
+def _submit_claimed_item(store, job_service, run, item) -> None:
+    """Submit a claimed fanout_item through the unified JobService."""
+    from src.datahub.core.services.job_service import JobServiceError
 
     child_command = run["child_command"]
-    child_cmd = find_command(plugins, child_command)
-    child_plugin = find_plugin_for_job(plugins, child_command)
-
-    if child_cmd is None or child_plugin is None:
-        store.update_fanout_item_terminal(item["id"], status="failed", error=f"child command not found: {child_command}")
-        return
-
-    client = trigger_clients.get(child_plugin.name)
-    downloader_job_type = child_cmd.trigger.get("job_type")
-    if client is None or not downloader_job_type:
-        store.update_fanout_item_terminal(item["id"], status="failed", error=f"child connector/job_type missing: {child_command}")
-        return
-
     params = json.loads(item["params_json"])
-    child_job_id, child_status, err = _run_child_job(
-        store,
-        child_plugin,
-        client,
-        downloader_job_type,
-        child_command,
-        params,
-        run["parent_job_id"],
-        callback_base_url,
-        callback_headers=callback_headers,
-    )
-
-    if err:
-        store.update_fanout_item_terminal(item["id"], status="failed", child_job_id=child_job_id, error=err)
-    else:
-        store.update_fanout_item_submitted(item["id"], child_job_id=child_job_id)
+    try:
+        result = job_service.submit_command(
+            child_command,
+            params,
+            source="scheduler",
+            parent_job_id=run["parent_job_id"],
+        )
+    except JobServiceError as exc:
+        store.update_fanout_item_terminal(item["id"], status="failed", error=exc.message)
+        return
+    store.update_fanout_item_submitted(item["id"], child_job_id=result.ingestion_job_id)
 
 
 def _close_fanout_parent(store, parent_job_id: str, stats: dict[str, int], run: dict[str, Any]) -> None:

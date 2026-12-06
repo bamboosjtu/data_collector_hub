@@ -24,10 +24,10 @@ logger = logging.getLogger(__name__)
 def load_plugin_handler(handler_path: str, *, plugin_name: str | None = None):
     """Load a handler function from a module:path string.
 
-    Example: "dcp.fan_out:refresh_towers_for_current_plan_projects"
+    Example: "myplugin.fan_out:refresh_items"
 
     If plugin_name is provided, validates that the handler module prefix
-    matches the plugin name (e.g. "dcp.xxx" must belong to plugin "dcp").
+    matches the plugin name (e.g. "myplugin.xxx" must belong to plugin "myplugin").
     """
     if ":" not in handler_path:
         raise ValueError(f"Invalid handler path: {handler_path!r} — expected 'module:function'")
@@ -61,6 +61,7 @@ def build_handler_context(
     params: dict[str, Any],
     command: Any,
     plugin: Any,
+    job_service: Any | None = None,
 ) -> dict[str, Any]:
     """Build the context dict passed to plugin handlers.
 
@@ -77,6 +78,7 @@ def build_handler_context(
         "params": params,
         "command": command,
         "plugin": plugin,
+        "job_service": job_service,
     }
 
 

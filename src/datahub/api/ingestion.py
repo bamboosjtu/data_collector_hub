@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -33,10 +33,13 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "job_not_found": 404,
     "no_command": 422,
     "job_not_retryable": 409,
+    "retry_already_started": 409,
     "not_fanout_parent": 404,
     "no_failed_children": 409,
     "no_retry_submitted": 409,
 }
+
+_MAX_BATCH_BYTES = 64 * 1024 * 1024
 
 
 def _error_status(error_code: str) -> int:
@@ -44,11 +47,9 @@ def _error_status(error_code: str) -> int:
 
 
 class IngestionJobRequest(BaseModel):
-    command: str
+    command: str = Field(min_length=1, max_length=200)
     params: dict[str, Any] = Field(default_factory=dict)
-    downloader_job_id: str | None = None
-    source: str = "api"
-    debug: bool = False
+    source: Literal["api", "cli", "scheduler", "ui_manual", "retry"] = "api"
 
 
 class RetryFailedChildrenRequest(BaseModel):
@@ -75,7 +76,18 @@ def build_ingestion_router(
 
     @router.post("/ingestion/v1/table-batches", dependencies=[Depends(require_scope(store, "ingestion"))])
     async def ingest_table_batch(request: Request) -> dict[str, Any]:
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > _MAX_BATCH_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={"error": "payload_too_large", "message": f"body exceeds {_MAX_BATCH_BYTES} bytes"},
+            )
         body_bytes = await request.body()
+        if len(body_bytes) > _MAX_BATCH_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={"error": "payload_too_large", "message": f"body exceeds {_MAX_BATCH_BYTES} bytes"},
+            )
         body_text = body_bytes.decode("utf-8", errors="replace")
         try:
             raw = json.loads(body_text)
@@ -85,8 +97,8 @@ def build_ingestion_router(
         try:
             payload = TableBatchPayload.model_validate(raw)
         except Exception as e:
-            logger.error("Pydantic validation failed: %s\nBody preview: %s", e, body_text[:2000])
-            raise HTTPException(status_code=422, detail={"error": "validation_failed", "message": str(e), "body_preview": body_text[:500]}) from e
+            logger.error("Pydantic validation failed for table-batches: %s", e)
+            raise HTTPException(status_code=422, detail={"error": "validation_failed", "message": str(e)}) from e
         result = await asyncio.to_thread(ingestion_service.ingest_table_batch, payload.model_dump())
         if result["status"] in {"failed", "conflict"}:
             logger.error("ingest_table_batch returned %s: %s", result["status"], result)

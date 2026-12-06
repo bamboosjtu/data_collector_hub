@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 from contextlib import closing
@@ -11,8 +12,12 @@ from typing import Any
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.core.time_utils import datahub_now_text
 
-from .ddl import create_business_table, create_metadata_tables
+from .ddl import create_business_table, create_metadata_tables, quote_ident, sqlite_type
 from .writer import public_row
+
+logger = logging.getLogger(__name__)
+
+_ALLOWED_SCOPES = frozenset({"admin", "ingestion", "query"})
 
 
 class DataHubStore:
@@ -28,21 +33,49 @@ class DataHubStore:
         conn.execute("PRAGMA busy_timeout = 30000")
         return conn
 
-    def init_schema(self, *, dev_mode: bool = True) -> None:
+    def init_schema(self, *, dev_mode: bool = False) -> None:
         with closing(self.connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode = WAL")
             create_metadata_tables(conn)
+            self._migrate_metadata_columns(conn)
             for table in self.registry.tables.values():
                 create_business_table(conn, table)
+                self._migrate_business_table(conn, table)
             raw = json.dumps(self.registry.as_dict(), ensure_ascii=False, sort_keys=True)
             checksum = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            version = f"v{self.registry.version}"
+            conn.execute("UPDATE schema_versions SET active = 0 WHERE schema_version != ?", (version,))
             conn.execute(
-                "INSERT OR IGNORE INTO schema_versions(schema_version, registry_json, checksum, active, created_at) VALUES (?, ?, ?, 1, ?)",
-                (f"v{self.registry.version}", raw, checksum, datahub_now_text()),
+                """
+                INSERT INTO schema_versions(schema_version, registry_json, checksum, active, created_at)
+                VALUES (?, ?, ?, 1, ?)
+                ON CONFLICT(schema_version) DO UPDATE SET
+                  registry_json = excluded.registry_json,
+                  checksum = excluded.checksum,
+                  active = 1
+                """,
+                (version, raw, checksum, datahub_now_text()),
             )
             if dev_mode and not conn.execute("SELECT 1 FROM api_keys LIMIT 1").fetchone():
                 self.create_api_key("local-admin", ["admin", "ingestion", "query"], token="dev-admin-key", conn=conn)
                 self.create_api_key("local-ingestion", ["ingestion"], token="dev-ingestion-key", conn=conn)
+
+    @staticmethod
+    def _migrate_metadata_columns(conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(ingestion_messages)").fetchall()}
+        if "content_hash" not in columns:
+            conn.execute("ALTER TABLE ingestion_messages ADD COLUMN content_hash TEXT")
+            logger.info("migrated ingestion_messages: added content_hash")
+
+    @staticmethod
+    def _migrate_business_table(conn: sqlite3.Connection, table) -> None:
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({quote_ident(table.table_name)})").fetchall()}
+        for name, column in table.columns.items():
+            if name in existing:
+                continue
+            sql_type = sqlite_type(column.type)
+            conn.execute(f"ALTER TABLE {quote_ident(table.table_name)} ADD COLUMN {quote_ident(name)} {sql_type}")
+            logger.info("migrated %s: added column %s (%s)", table.table_name, name, sql_type)
 
     def create_ingestion_job(
         self,
@@ -74,19 +107,43 @@ class DataHubStore:
         producer_status: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
-    ) -> None:
+        expected_statuses: tuple[str, ...] | None = None,
+        guard_terminal: bool = True,
+    ) -> bool:
+        """Update job status with an optional CAS guard.
+
+        By default terminal jobs are immutable; pass ``expected_statuses`` for
+        an explicit transition guard. Returns True when a row was updated.
+        """
+        where = ["ingestion_job_id = ?"]
+        where_params: list[Any] = [ingestion_job_id]
+        if expected_statuses:
+            where.append(f"status IN ({', '.join('?' for _ in expected_statuses)})")
+            where_params.extend(expected_statuses)
+        elif guard_terminal:
+            where.append("status NOT IN ('succeeded','partial','failed','cancelled')")
+        set_params: list[Any] = [
+            status,
+            self._json(producer_status) if producer_status else None,
+            self._json(result) if result else None,
+            error,
+            status,
+            datahub_now_text(),
+            datahub_now_text(),
+        ]
         with closing(self.connect()) as conn, conn:
-            conn.execute(
-                """
+            cursor = conn.execute(
+                f"""
                 UPDATE ingestion_jobs
                 SET status = ?, producer_status_json = COALESCE(?, producer_status_json),
                     result_json = COALESCE(?, result_json), error = COALESCE(?, error),
                     finished_at = CASE WHEN ? IN ('succeeded','partial','failed','cancelled') THEN ? ELSE finished_at END,
                     updated_at = ?
-                WHERE ingestion_job_id = ?
+                WHERE {' AND '.join(where)}
                 """,
-                (status, self._json(producer_status) if producer_status else None, self._json(result) if result else None, error, status, datahub_now_text(), datahub_now_text(), ingestion_job_id),
+                tuple(set_params + where_params),
             )
+            return cursor.rowcount > 0
 
     def get_job(self, ingestion_job_id: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,))
@@ -96,9 +153,6 @@ class DataHubStore:
 
     def find_message_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_messages WHERE idempotency_key = ?", (idempotency_key,))
-
-    def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
-        return self._get_rows("SELECT * FROM ingestion_jobs ORDER BY id DESC LIMIT ?", (limit,))
 
     @staticmethod
     def _build_jobs_where(
@@ -215,24 +269,47 @@ class DataHubStore:
     def list_table_writes(self, limit: int = 100) -> list[dict[str, Any]]:
         return self._get_rows("SELECT * FROM table_writes ORDER BY id DESC LIMIT ?", (limit,))
 
-    def query_table(self, table_name: str, filters: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
-        table = self.registry.require_table(table_name)
-        where = []
+    @staticmethod
+    def _filter_sql(columns: dict[str, Any], filters: dict[str, Any]) -> tuple[str, list[Any]]:
+        where: list[str] = []
         params: list[Any] = []
         for key, value in filters.items():
-            if value is not None:
-                if key not in table.columns:
-                    raise ValueError(f"unknown filter column: {key}")
-                where.append(f"{key} = ?")
-                params.append(value)
-        sql = f"SELECT * FROM {table_name}"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY rowid DESC LIMIT ?"
-        params.append(limit)
-        return [public_row(table, row) for row in self._get_rows(sql, tuple(params))]
+            if value is None:
+                continue
+            if key not in columns:
+                raise ValueError(f"unknown filter column: {key}")
+            where.append(f"{quote_ident(key)} = ?")
+            params.append(value)
+        return ((" WHERE " + " AND ".join(where)) if where else "", params)
+
+    def query_table_page(
+        self,
+        table_name: str,
+        filters: dict[str, Any],
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        table = self.registry.require_table(table_name)
+        where_sql, params = self._filter_sql(table.columns, filters)
+        quoted_table = quote_ident(table_name)
+        count_row = self._get_row(f"SELECT COUNT(*) AS cnt FROM {quoted_table}{where_sql}", tuple(params))
+        sql = f"SELECT * FROM {quoted_table}{where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?"
+        rows = self._get_rows(sql, tuple(params + [limit, offset]))
+        return {
+            "items": [public_row(table, row) for row in rows],
+            "total": int(count_row["cnt"]) if count_row else 0,
+        }
+
+    def query_table(self, table_name: str, filters: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
+        return self.query_table_page(table_name, filters, limit=limit)["items"]
 
     def create_api_key(self, name: str, scopes: list[str], *, token: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+        invalid = sorted(set(scopes) - _ALLOWED_SCOPES)
+        if invalid:
+            raise ValueError(f"unknown scopes: {', '.join(invalid)}")
+        if not scopes:
+            raise ValueError("at least one scope is required")
         token = token or f"dh_{secrets.token_urlsafe(24)}"
         key_id = f"key_{secrets.token_hex(8)}"
         active_conn = conn or self.connect()
@@ -249,14 +326,43 @@ class DataHubStore:
                 active_conn.close()
         return {"key_id": key_id, "token": token, "name": name, "scopes": scopes}
 
-    def verify_api_key(self, token: str | None, required_scope: str) -> bool:
+    def get_api_key_scopes(self, token: str | None) -> list[str] | None:
+        """Return scopes for an active key, or None if the key is missing/revoked."""
         if not token:
-            return False
+            return None
         row = self._get_row("SELECT scopes_json FROM api_keys WHERE key_hash = ? AND active = 1", (self.hash_token(token),))
         if not row:
-            return False
-        scopes = json.loads(row["scopes_json"] or "[]")
-        return "admin" in scopes or required_scope in scopes
+            return None
+        try:
+            scopes = json.loads(row["scopes_json"] or "[]")
+        except json.JSONDecodeError:
+            return None
+        return scopes if isinstance(scopes, list) else None
+
+    def verify_api_key(self, token: str | None, required_scope: str) -> bool:
+        scopes = self.get_api_key_scopes(token)
+        return scopes is not None and ("admin" in scopes or required_scope in scopes)
+
+    def list_api_keys(self) -> list[dict[str, Any]]:
+        rows = self._get_rows(
+            "SELECT key_id, name, scopes_json, active, created_at FROM api_keys ORDER BY id",
+            (),
+        )
+        return [
+            {
+                "key_id": row["key_id"],
+                "name": row["name"],
+                "scopes": json.loads(row["scopes_json"] or "[]"),
+                "active": bool(row["active"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def revoke_api_key(self, key_id: str) -> bool:
+        with closing(self.connect()) as conn, conn:
+            cursor = conn.execute("UPDATE api_keys SET active = 0 WHERE key_id = ? AND active = 1", (key_id,))
+            return cursor.rowcount == 1
 
     def apply_scope_mappings(self, table_name: str, scope_values: dict[str, Any]) -> dict[str, Any]:
         mapping = self.scope_mappings.get(table_name)
@@ -568,6 +674,8 @@ class DataHubStore:
                 """UPDATE fanout_runs
                    SET status = 'running',
                        result_json = NULL,
+                       circuit_opened = 0,
+                       consecutive_failures = 0,
                        lease_owner = NULL,
                        lease_until = NULL,
                        updated_at = ?
@@ -703,6 +811,14 @@ class DataHubStore:
                    WHERE plan_name = ?""",
                 (run_id, status, datahub_now_text(), next_run_at, datahub_now_text(), plan_name),
             )
+
+    def update_plan_enabled(self, plan_name: str, enabled: bool, next_run_at: str | None = None) -> bool:
+        with closing(self.connect()) as conn, conn:
+            cursor = conn.execute(
+                "UPDATE scheduled_plans SET enabled = ?, next_run_at = ?, updated_at = ? WHERE plan_name = ?",
+                (1 if enabled else 0, next_run_at, datahub_now_text(), plan_name),
+            )
+            return cursor.rowcount == 1
 
     def update_plan_next_run(self, plan_name: str, next_run_at: str | None) -> None:
         with closing(self.connect()) as conn, conn:

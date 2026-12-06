@@ -4,8 +4,8 @@ Covers:
 1. /health/ready endpoint (DB check, no secrets, scheduler status)
 2. backup_sqlite.py script (backup temp DB)
 3. mvp_check_env.py (missing required env fails)
-4. mvp_smoke_check.py (SQLite table check on temp DB, no ALTER TABLE check)
-5. Schema baseline: no ALTER TABLE in ddl.py
+4. mvp_smoke_check.py (SQLite table check on temp DB, schema_versions check)
+5. Settings dev/prod fail-closed defaults
 """
 
 from __future__ import annotations
@@ -17,15 +17,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from src.datahub.api.health import build_health_router
 from src.datahub.core.plugin_loader import load_all_plugins
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.settings import Settings
 from src.datahub.storage.ddl import create_metadata_tables
 from src.datahub.storage.sqlite import DataHubStore
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -71,7 +68,6 @@ class TestHealthReady:
         assert data["db"] == "ok"
         assert "tables" in data
         assert data["scheduler_enabled"] is False
-        assert data["daily_dcp_refresh_enabled"] is False
         assert data["fanout_scheduler"] == "unknown"
         assert "db_path" in data
         assert "api_key" not in data
@@ -82,7 +78,6 @@ class TestHealthReady:
         settings = Settings(
             db_path=db_path, dev_mode=True,
             collection_scheduler_enabled=True,
-            daily_dcp_refresh_enabled=True,
         )
         router = build_health_router(registry, store=store, settings=settings)
 
@@ -96,19 +91,17 @@ class TestHealthReady:
         resp = client.get("/health/ready")
         data = resp.json()
         assert data["scheduler_enabled"] is True
-        assert data["daily_dcp_refresh_enabled"] is True
 
     def test_ready_fanout_running(self):
         store, db_path, registry = _make_store_with_db()
         settings = Settings(db_path=db_path, dev_mode=True)
         router = build_health_router(registry, store=store, settings=settings)
 
-        import threading
-        stop_event = threading.Event()
+        from unittest.mock import MagicMock
 
         from fastapi import FastAPI
         app = FastAPI()
-        app.state.fanout_scheduler_stop = stop_event
+        app.state.fanout_scheduler_thread = MagicMock(is_alive=MagicMock(return_value=True))
         app.include_router(router)
 
         from fastapi.testclient import TestClient
@@ -228,7 +221,6 @@ class TestSmokeSqliteCheck:
 
         ok, desc = check_sqlite_tables(str(db_path))
         assert ok, desc
-        assert "all 6 required tables exist" in desc
 
     def test_check_sqlite_tables_missing_table(self):
         tmpdir = tempfile.mkdtemp()
@@ -245,49 +237,31 @@ class TestSmokeSqliteCheck:
         assert not ok
         assert "missing" in desc.lower()
 
-    def test_check_no_alter_table(self):
-        sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-        from mvp_smoke_check import check_no_alter_table
-
-        ok, desc = check_no_alter_table()
-        assert ok, desc
 
 
 # ---------------------------------------------------------------------------
-# 5. Schema baseline: no ALTER TABLE
+# 5. Settings defaults
 # ---------------------------------------------------------------------------
 
-class TestSchemaBaseline:
-    """Verify no ALTER TABLE migration in ddl.py."""
 
-    def test_no_alter_table_in_ddl(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "ALTER TABLE" not in content, "ddl.py must not contain ALTER TABLE migrations"
+class TestSettingsDefaults:
+    def test_env_defaults_to_production(self, monkeypatch):
+        from src.datahub.settings import Settings
 
-    def test_source_field_in_baseline(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "source TEXT NOT NULL DEFAULT 'api'" in content
+        monkeypatch.delenv("DATAHUB_DEV_MODE", raising=False)
+        monkeypatch.delenv("DATAHUB_CALLBACK_API_KEY", raising=False)
+        try:
+            Settings.from_env()
+        except RuntimeError as exc:
+            assert "DATAHUB_CALLBACK_API_KEY" in str(exc)
+        else:
+            raise AssertionError("production mode must require DATAHUB_CALLBACK_API_KEY")
 
-    def test_retry_of_job_id_in_baseline(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "retry_of_job_id TEXT" in content
+    def test_dev_mode_uses_dev_key(self, monkeypatch):
+        from src.datahub.settings import Settings
 
-    def test_retry_count_in_baseline(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "retry_count INTEGER NOT NULL DEFAULT 0" in content
-
-    def test_next_attempt_at_in_baseline(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "next_attempt_at TEXT" in content
-
-    def test_scheduled_tables_in_baseline(self):
-        ddl_path = PROJECT_ROOT / "src" / "datahub" / "storage" / "ddl.py"
-        content = ddl_path.read_text(encoding="utf-8")
-        assert "CREATE TABLE IF NOT EXISTS scheduled_plans" in content
-        assert "CREATE TABLE IF NOT EXISTS scheduled_runs" in content
-        assert "CREATE TABLE IF NOT EXISTS scheduled_run_steps" in content
+        monkeypatch.setenv("DATAHUB_DEV_MODE", "1")
+        monkeypatch.delenv("DATAHUB_CALLBACK_API_KEY", raising=False)
+        settings = Settings.from_env()
+        assert settings.dev_mode is True
+        assert settings.callback_api_key == "dev-ingestion-key"

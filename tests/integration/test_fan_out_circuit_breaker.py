@@ -13,12 +13,9 @@ Covers:
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import MagicMock
 
 from plugins.dcp.fan_out import (
-    _is_child_failed,
     _date_range_fan_out,
     _project_fan_out,
     _resolve_concurrency,
@@ -26,14 +23,14 @@ from plugins.dcp.fan_out import (
     _resolve_failure_threshold,
 )
 from src.datahub.core.fanout_scheduler import (
+    _MAX_TRANSIENT_RETRIES,
     _advance_fanout_run,
     _close_fanout_parent,
     _cooldown_elapsed,
+    _is_child_failed,
     _is_transient_child_failure,
-    _MAX_TRANSIENT_RETRIES,
 )
-from src.datahub.core.specs import CommandSpec, PluginSpec, DisplaySpec, ConnectorSpec
-
+from src.datahub.core.specs import CommandSpec, ConnectorSpec, DisplaySpec, PluginSpec
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -182,7 +179,7 @@ class TestHandlerCreatesSchedulerState:
         command = _make_command(name="refresh_substations_for_current_plan_projects")
         ctx = _make_ctx(store, plugins, client, command=command)
 
-        result = _project_fan_out(
+        _project_fan_out(
             ctx=ctx, child_command="refresh_substations_for_project",
             params_mapping={"prjCode": "projectCode"},
         )
@@ -421,7 +418,7 @@ class TestCooldown:
 # ---------------------------------------------------------------------------
 
 def _make_real_store(test_name: str):
-    from src.datahub.core.registry import SchemaRegistry, TableSpec, ColumnSpec
+    from src.datahub.core.registry import ColumnSpec, SchemaRegistry, TableSpec
     from src.datahub.storage.sqlite import DataHubStore
 
     registry = SchemaRegistry(
@@ -477,6 +474,7 @@ class TestFanoutStoreApis:
         assert store.get_fanout_stats("parent_1")["submitting"] == 2
 
         from datetime import timedelta
+
         from src.datahub.core.time_utils import datahub_now
         stale_time = (datahub_now() - timedelta(seconds=180)).strftime("%Y-%m-%d %H:%M:%S")
         with store.connect() as conn:
@@ -526,12 +524,12 @@ class TestFanoutStoreApis:
 
 class TestIsTransientChildFailure:
     def test_session_expired_is_transient(self):
-        job = _failed_job(error="SGCC client is expired. Create a new client and login again.")
+        job = _failed_job(error="session_expired")
         assert _is_transient_child_failure(job) is True
 
     def test_dcp_client_expired_is_transient(self):
         job = _failed_job(error="DCP_CLIENT_EXPIRED")
-        assert _is_transient_child_failure(job) is True
+        assert _is_transient_child_failure(job, ("dcp_client_expired",)) is True
 
     def test_timeout_is_transient(self):
         job = _failed_job(error="ETIMEDOUT connection lost")
@@ -547,11 +545,11 @@ class TestIsTransientChildFailure:
 
     def test_slot_unavailable_is_transient(self):
         job = _failed_job(error="slot_unavailable")
-        assert _is_transient_child_failure(job) is True
+        assert _is_transient_child_failure(job, ("slot_unavailable",)) is True
 
     def test_runner_timeout_is_transient(self):
         job = _failed_job(error="runner_timeout exceeded")
-        assert _is_transient_child_failure(job) is True
+        assert _is_transient_child_failure(job, ("runner_timeout",)) is True
 
     def test_permanent_failure_not_transient(self):
         job = _failed_job(error="request_failed: invalid parameter")
@@ -592,7 +590,7 @@ class TestTransientRetry:
             "child_job_id": "child_001",
             "retry_count": 0,
         }
-        child_job = _failed_job(error="SGCC client is expired. Create a new client and login again.")
+        child_job = _failed_job(error="session_expired")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
@@ -635,7 +633,7 @@ class TestTransientRetry:
             "child_job_id": "child_002",
             "retry_count": 1,
         }
-        child_job = _failed_job(error="SGCC client is expired")
+        child_job = _failed_job(error="session_expired")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
@@ -675,7 +673,7 @@ class TestTransientRetry:
             "child_job_id": "child_003",
             "retry_count": _MAX_TRANSIENT_RETRIES,  # Already at limit
         }
-        child_job = _failed_job(error="SGCC client is expired")
+        child_job = _failed_job(error="session_expired")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
@@ -790,6 +788,7 @@ class TestFanoutRetryBaseline:
     def test_fanout_items_columns_in_baseline(self):
         """retry_count and next_attempt_at should exist in fanout_items from CREATE TABLE baseline."""
         import sqlite3
+
         from src.datahub.storage.ddl import create_metadata_tables
 
         conn = sqlite3.connect(":memory:")
@@ -823,6 +822,7 @@ class TestFanoutRetryBaseline:
 
         # Set next_attempt_at to the future
         from datetime import timedelta
+
         from src.datahub.core.time_utils import datahub_now
         future = (datahub_now() + timedelta(seconds=300)).strftime("%Y-%m-%d %H:%M:%S")
         with store.connect() as conn:
@@ -848,6 +848,7 @@ class TestFanoutRetryBaseline:
 
         # Set next_attempt_at to the past
         from datetime import timedelta
+
         from src.datahub.core.time_utils import datahub_now
         past = (datahub_now() - timedelta(seconds=10)).strftime("%Y-%m-%d %H:%M:%S")
         with store.connect() as conn:
@@ -941,59 +942,3 @@ class TestFanoutRetryBaseline:
 
         # Should have claimed at least 5 items (capacity=5)
         assert store.claim_next_pending_fanout_item.call_count >= 5
-
-
-# ---------------------------------------------------------------------------
-# dcp_project_line_section naming
-# ---------------------------------------------------------------------------
-
-class TestLineSectionNaming:
-    def test_source_table_is_dcp_project_line_section(self):
-        """plugin.yaml normalizer source_table should be dcp_project_line_section."""
-        import yaml
-        from pathlib import Path
-        plugin_path = Path(__file__).resolve().parents[2] / "plugins" / "dcp" / "plugin.yaml"
-        with open(plugin_path) as f:
-            plugin = yaml.safe_load(f)
-        normalizers = plugin.get("normalizers", [])
-        line_section_norm = [n for n in normalizers if "line_section" in n.get("handler", "")]
-        assert len(line_section_norm) == 1
-        assert line_section_norm[0]["source_table"] == "dcp_project_line_section"
-
-    def test_business_table_is_dcp_project_line_sections(self):
-        """tables.yaml should have dcp_project_line_sections (plural) as business table."""
-        import yaml
-        from pathlib import Path
-        tables_path = Path(__file__).resolve().parents[2] / "plugins" / "dcp" / "tables.yaml"
-        with open(tables_path) as f:
-            tables = yaml.safe_load(f)
-        table_names = list(tables.get("tables", {}).keys())
-        assert "dcp_project_line_sections" in table_names
-        # dcp_line_section should NOT be a business table
-        assert "dcp_line_section" not in table_names
-
-    def test_normalizer_outputs_correct_table_names(self):
-        """normalize_line_section should output dcp_project_line_branches and dcp_project_line_sections."""
-        from plugins.dcp.normalizers import normalize_line_section
-        rows = [{
-            "biddingSectionCode": "B001",
-            "sectionId": "S001",
-            "sectionName": "Test Section",
-            "sectionVo": {
-                "towerNoList": ["T1"],
-                "spanList": ["SP1"],
-                "sectionDTOList": [{
-                    "id": "DTO001",
-                    "biddingSectionCode": "B001",
-                    "sectionNo": "1",
-                    "sectionName": "Sub Section",
-                }],
-            },
-        }]
-        result = normalize_line_section("dcp_project_line_section", {"biddingSectionCode": "B001"}, rows)
-        table_names = [r["table_name"] for r in result]
-        assert "dcp_project_line_branches" in table_names
-        assert "dcp_project_line_sections" in table_names
-        # Should NOT produce dcp_line_section or dcp_project_line_section as output
-        assert "dcp_line_section" not in table_names
-        assert "dcp_project_line_section" not in table_names

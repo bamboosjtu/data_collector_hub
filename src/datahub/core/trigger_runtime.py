@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from urllib import request
 from uuid import uuid4
 
 from .specs import CommandSpec, ConnectorSpec
-from .time_utils import datahub_now_text
 
 
 class ExternalSyncClient:
@@ -63,8 +63,6 @@ def new_producer_job_id(command_name: str, params: dict[str, Any], command: Comm
 # ---------------------------------------------------------------------------
 # Downloader job status poller
 # ---------------------------------------------------------------------------
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -164,11 +162,12 @@ def poll_downloader_jobs(
             producer_result = _extract_producer_result(dl_status)
             store.mark_job(job_id, status=current_status, producer_status=dl_status, result=producer_result)
 
-    # Mark stale jobs (non-terminal for too long based on started_at).
+    # Mark stale jobs (no status/heartbeat update for too long).
     # Exclude fan-out parent jobs (those with children) — their terminal
     # state is determined solely by _aggregate_parent_jobs.
     # Use Python-side threshold calculation since timestamps are Beijing time.
     from datetime import timedelta as _td
+
     from .time_utils import datahub_now
     stale_cutoff = (datahub_now() - _td(seconds=stale_threshold_seconds)).strftime("%Y-%m-%d %H:%M:%S")
     with store.connect() as conn:
@@ -181,12 +180,17 @@ def poll_downloader_jobs(
               AND NOT EXISTS (
                 SELECT 1 FROM ingestion_jobs j2 WHERE j2.parent_job_id = ingestion_jobs.ingestion_job_id
               )
-              AND started_at < ?
+              AND COALESCE(updated_at, started_at) < ?
             """,
             (stale_cutoff,),
         ).fetchall()
     for row in stale_rows:
-        store.mark_job(row["ingestion_job_id"], status="failed", error="job stale: no status update within threshold")
+        store.mark_job(
+            row["ingestion_job_id"],
+            status="failed",
+            error="job stale: no status update within threshold",
+            expected_statuses=("triggering", "accepted", "running", "delivering", "submitted"),
+        )
         summary["stale"] += 1
 
     # Aggregate parent job status from children
@@ -250,8 +254,11 @@ def _aggregate_parent_jobs(store: Any) -> None:
         succeeded = sum(1 for c in terminal if c["status"] == "succeeded")
         failed = sum(1 for c in terminal if c["status"] == "failed")
         partial = sum(1 for c in terminal if c["status"] == "partial")
+        cancelled = sum(1 for c in terminal if c["status"] == "cancelled")
 
-        if failed == 0 and partial == 0:
+        if succeeded == 0 and failed == 0 and partial == 0 and cancelled > 0:
+            parent_status = "cancelled"
+        elif failed == 0 and partial == 0 and cancelled == 0:
             parent_status = "succeeded"
         elif succeeded == 0:
             parent_status = "failed"

@@ -5,8 +5,25 @@ from .specs import (
     CommandSpec,
     ConnectorSpec,
     DisplaySpec,
+    PlanSpec,
     PluginSpec,
     QueryRouteSpec,
     ScopeMapping,
     TableSpec,
 )
+
+__all__ = [
+    "ColumnSpec",
+    "CommandSpec",
+    "ConnectorSpec",
+    "DisplaySpec",
+    "PlanSpec",
+    "PluginSpec",
+    "QueryRouteSpec",
+    "SchemaRegistry",
+    "ScopeMapping",
+    "TableSpec",
+    "load_all_plugins",
+    "load_plugin",
+    "load_registry_from_plugins",
+]

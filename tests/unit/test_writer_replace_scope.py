@@ -5,12 +5,9 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from src.datahub.ingestion.validator import validate_payload
 from src.datahub.storage.sqlite import DataHubStore
 from src.datahub.storage.writer import write_table
-
 
 # ── Helpers ──
 
@@ -81,7 +78,7 @@ class TestTowerReplaceScope:
             [{"singleProjectCode": "A", "id": "1"}],
         )
 
-        validated, skipped = validate_payload(store.registry, payload, store.apply_scope_mappings)
+        validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         assert len(validated) == 1
         table, scope_values, rows = validated[0]
         assert table.table_name == "dcp_project_tower"
@@ -122,7 +119,7 @@ class TestTowerEmptySnapshot:
             [],  # empty rows
         )
 
-        validated, skipped = validate_payload(store.registry, payload, store.apply_scope_mappings)
+        validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         assert len(validated) == 1
         table, scope_values, rows = validated[0]
         assert rows == []  # empty but still validated
@@ -161,7 +158,7 @@ class TestSubstationReplaceScope:
             [{"singleProjectCode": "SP001", "longitude": "117.0", "latitude": "40.0"}],
         )
 
-        validated, _ = validate_payload(store.registry, payload, store.apply_scope_mappings)
+        validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         table, scope_values, rows = validated[0]
 
         with store.connect() as conn:
@@ -198,7 +195,7 @@ class TestLineBranchesSectionsReplaceScope:
             [{"biddingSectionCode": "B", "branchId": "br1", "branchName": "Branch 1 updated"}],
         )
 
-        validated, _ = validate_payload(store.registry, payload, store.apply_scope_mappings)
+        validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         table, scope_values, rows = validated[0]
 
         with store.connect() as conn:
@@ -228,7 +225,7 @@ class TestLineBranchesSectionsReplaceScope:
             [{"biddingSectionCode": "B", "sectionId": "s1", "sectionNo": "1"}],
         )
 
-        validated, _ = validate_payload(store.registry, payload, store.apply_scope_mappings)
+        validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         table, scope_values, rows = validated[0]
 
         with store.connect() as conn:

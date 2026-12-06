@@ -7,15 +7,15 @@
 
 ## 前置条件
 
-- Python 3.12+ / uv 已安装
+- Python 3.10+ / uv 已安装
 - downloader-dcp 运行在 `http://localhost:8010`
 - DCP 站点凭证已配置在 downloader-dcp 侧
-- 环境变量 `DATAHUB_DEV_MODE=1`（默认开启，dev 模式自动创建引导 API Key）
+- 开发环境显式设置 `DATAHUB_DEV_MODE=1`；默认 `DATAHUB_DEV_MODE=0`，不会自动创建 dev key
 
 ## 1. 启动 Hub
 
 ```powershell
-cd data-collector-hub
+cd data_collector_hub
 uv run python run.py
 ```
 
@@ -26,8 +26,8 @@ uv run python run.py
 Invoke-RestMethod -Uri http://localhost:8000/health -Method Get
 # 期望: status=ok, schema_version=N
 
-# 元数据确认
-Invoke-RestMethod -Uri http://localhost:8000/metadata -Method Get
+# 元数据确认（需要 query/admin scope）
+Invoke-RestMethod -Uri http://localhost:8000/metadata -Method Get -Headers @{"X-API-Key"="dev-admin-key"}
 # 期望: 包含 plugins: [dcp], tables: [dcp_plan_year_project, ...]
 ```
 
@@ -448,7 +448,7 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/ops/table-stats?table=dcp_p
 | `DATAHUB_PLUGIN_DIR` | `plugins` | 插件目录 |
 | `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调基础 URL |
 | `DATAHUB_CALLBACK_API_KEY` | dev 模式自动填充 | 回调 API Key，**生产环境必须显式配置** |
-| `DATAHUB_DEV_MODE` | `1` | dev 模式开关，`0` 为生产模式 |
+| `DATAHUB_DEV_MODE` | `0` | dev 模式开关；仅 `1` 时自动创建 dev key |
 
 ## Job 状态名参考
 

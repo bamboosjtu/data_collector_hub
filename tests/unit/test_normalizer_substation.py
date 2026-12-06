@@ -1,5 +1,4 @@
 """Tests for dcp_project_substation normalizer."""
-import pytest
 
 from plugins.dcp.normalizers import normalize_substation
 

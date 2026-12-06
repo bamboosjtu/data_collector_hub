@@ -1,5 +1,7 @@
 # DCP MVP Real Run Log（压缩版）
 
+> **历史记录**：以下表名/参数是当时运行现场的快照（例如 `dcp_plan_projects`、`dcp_tower`）。当前 schema 已迁移为 `dcp_plan_year_project`、`dcp_project_tower` 等，排障时请使用 `plugins/dcp/tables.yaml` 中的当前表名。
+
 本文档是 DCP MVP 实际运行日志的压缩版本，仅保留关键里程碑、重大事件和最终验收数据。完整日志见 git 历史。
 
 ---
@@ -53,7 +55,7 @@
 **修复：**
 1. 重启 downloader-dcp 恢复 DCP session
 2. 实现了 circuit breaker（连续失败阈值=5），防止在 DCP 源端故障时继续创建子任务
-3. 新增 `_is_child_failed()` 和 `_wait_for_child_terminal()` 函数
+3. 新增 `_is_child_failed()` 和 `_wait_for_child_terminal()` 函数（后续统一到 fanout scheduler，已重构移除）
 4. 23 个测试覆盖 circuit breaker 逻辑
 
 **影响：** 90 天数据（30628 行）完好无损，180 天回补未写入任何数据。修复后 180 天和 365 天回补均成功。
@@ -78,7 +80,7 @@
 **现象：** Fan-out 期间出现 "database is locked" 错误，以及并发 PRAGMA journal_mode=WAL 导致的 disk I/O error。
 
 **修复：**
-- **DataHub 侧：** WAL 模式 + busy_timeout=5000，PRAGMA journal_mode=WAL 仅在 `init_schema()` 中执行一次（不在每次连接时执行）
+- **DataHub 侧：** WAL 模式 + busy_timeout=30000（当前值；当时为 5000），PRAGMA journal_mode=WAL 仅在 `init_schema()` 中执行一次（不在每次连接时执行）
 - **downloader-dcp 侧：** connection-per-operation 模式（每次操作使用独立连接，操作完成后立即关闭）
 
 **验证：** max_items=50 及以上批次零 SQLite 错误。365 天回补（365 个子任务）零 database locked、零 disk I/O error。

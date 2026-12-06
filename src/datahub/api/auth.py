@@ -1,26 +1,33 @@
 from __future__ import annotations
 
-import logging
-
 from fastapi import Header, HTTPException, status
 
 from src.datahub.storage.sqlite import DataHubStore
 
-logger = logging.getLogger(__name__)
-
 
 def require_scope(store: DataHubStore, scope: str):
+    """Fail-closed API key dependency.
+
+    Missing/invalid key -> 401. Valid key without the required scope -> 403.
+    """
+
     def dependency(x_api_key: str | None = Header(default=None)) -> None:
-        # TODO: Auth enforcement is deferred until downstream producers support
-        # per-job callback headers. Currently, downloader-dcp's OutboxDispatcher
-        # only uses global headers and ignores per-job sink.headers, causing 401
-        # on callbacks. When downloader-dcp supports per-job headers, re-enable
-        # strict auth by removing the bypass below.
-        if x_api_key is not None:
-            if not store.verify_api_key(x_api_key, scope):
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"invalid API key for scope: {scope}")
-            return
-        # No API key provided — log warning but allow in current version
-        logger.warning("request without X-API-Key to scope=%s (auth deferred)", scope)
+        token = (x_api_key or "").strip()
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"error": "missing_api_key", "message": "X-API-Key header is required"},
+            )
+        scopes = store.get_api_key_scopes(token)
+        if scopes is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"error": "invalid_api_key", "message": "API key is invalid or revoked"},
+            )
+        if "admin" not in scopes and scope not in scopes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": "insufficient_scope", "message": f"API key does not grant scope: {scope}"},
+            )
 
     return dependency

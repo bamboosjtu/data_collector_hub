@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from src.datahub.core.services.collection_plan_service import CollectionPlanError, CollectionPlanService
 from src.datahub.storage.sqlite import DataHubStore
@@ -13,6 +14,10 @@ from src.datahub.storage.sqlite import DataHubStore
 from .auth import require_scope
 
 logger = logging.getLogger(__name__)
+
+
+class PlanEnabledRequest(BaseModel):
+    enabled: bool
 
 
 def build_schedules_router(
@@ -33,6 +38,14 @@ def build_schedules_router(
         if not plan:
             raise HTTPException(status_code=404, detail=f"plan {plan_name} not found")
         return plan
+
+    @router.put("/admin/schedules/plans/{plan_name}/enabled", dependencies=[Depends(require_scope(store, "admin"))])
+    def set_plan_enabled(plan_name: str, payload: PlanEnabledRequest) -> dict[str, Any]:
+        try:
+            return plan_service.set_plan_enabled(plan_name, payload.enabled)
+        except CollectionPlanError as exc:
+            status_code = 404 if exc.error_code == "plan_not_found" else 422
+            raise HTTPException(status_code=status_code, detail={"error": exc.error_code, "message": exc.message}) from exc
 
     @router.post("/admin/schedules/plans/{plan_name}/run", status_code=202, dependencies=[Depends(require_scope(store, "admin"))])
     def run_plan_now(plan_name: str) -> dict[str, Any]:

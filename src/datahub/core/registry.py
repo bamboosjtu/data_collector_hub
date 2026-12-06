@@ -9,11 +9,20 @@ from .specs import ColumnSpec, PluginSpec, TableSpec
 
 
 class SchemaRegistry:
-    def __init__(self, *, version: int, tables: dict[str, TableSpec], datasets: set[str], raw: dict[str, Any]):
+    def __init__(
+        self,
+        *,
+        version: int,
+        tables: dict[str, TableSpec],
+        datasets: set[str],
+        raw: dict[str, Any],
+        table_owners: dict[str, str] | None = None,
+    ):
         self.version = version
         self.tables = tables
         self.datasets = datasets
         self.raw = raw
+        self.table_owners = table_owners or {}
 
     def require_table(self, table_name: str) -> TableSpec:
         try:
@@ -42,35 +51,55 @@ def load_registry_from_plugins(plugins: list[PluginSpec]) -> SchemaRegistry:
         payloads.append((plugin, yaml.safe_load(plugin.tables_path.read_text(encoding="utf-8")) or {}))
     registry = _registry_from_table_payloads(payloads)
     _validate_routes(plugins, registry)
+    _validate_plugins(plugins, registry)
     return registry
 
 
+def overflow_column(table: TableSpec) -> str | None:
+    """Return the declared JSON overflow column, if any.
+
+    The documented contract is ``unknown_fields``; ``extra`` is kept as an
+    accepted alias for older plugin schemas.
+    """
+    for name in ("unknown_fields", "extra"):
+        column = table.columns.get(name)
+        if column is not None and column.type == "json":
+            return name
+    return None
+
+
 def validate_row(table: TableSpec, row: dict[str, Any]) -> dict[str, Any]:
-    extra_column = table.columns.get("extra")
-    has_extra = extra_column is not None and extra_column.type == "json"
+    overflow_name = overflow_column(table)
     unknown = sorted(set(row) - set(table.columns))
-    if unknown and not has_extra:
+    if unknown and overflow_name is None:
         raise ValueError(f"schema_mismatch: unknown columns in {table.table_name}: {', '.join(unknown)}")
+
     normalized: dict[str, Any] = {}
-    overflow: dict[str, Any] = {}
-    for key, value in row.items():
-        if key in table.columns:
-            continue
-        overflow[key] = value
+    overflow: dict[str, Any] = {
+        key: value for key, value in row.items() if key not in table.columns
+    }
     for name, column in table.columns.items():
-        if name == "extra":
+        if name == overflow_name:
             continue
-        value = row.get(name)
-        if value is None and not column.nullable:
+        if name in row:
+            value = row[name]
+            if value is None and not column.nullable:
+                raise ValueError(f"schema_mismatch: {table.table_name}.{name} is required")
+            normalized[name] = _coerce(value, column.type, table.table_name, name)
+        elif not column.nullable:
             raise ValueError(f"schema_mismatch: {table.table_name}.{name} is required")
-        normalized[name] = _coerce(value, column.type, table.table_name, name)
-    if has_extra:
-        existing_extra = row.get("extra")
-        if isinstance(existing_extra, dict):
-            overflow.update(existing_extra)
-        # Filter out forbidden keys that must not be stored in extra
-        overflow = _filter_extra_overflow(table, overflow)
-        normalized["extra"] = overflow if overflow else (existing_extra if existing_extra is not None else None)
+        # Omitted nullable columns are intentionally absent, not written as NULL.
+
+    if overflow_name is not None:
+        existing_overflow = row.get(overflow_name)
+        if isinstance(existing_overflow, dict):
+            overflow.update(existing_overflow)
+        overflow = _filter_overflow(table, overflow)
+        if overflow:
+            normalized[overflow_name] = overflow
+        elif existing_overflow is not None:
+            normalized[overflow_name] = existing_overflow
+
     for key in table.primary_key:
         if normalized.get(key) is None:
             raise ValueError(f"missing_primary_key: {table.table_name}.{key} primary key is required")
@@ -87,9 +116,10 @@ def validate_scope(table: TableSpec, scope_values: dict[str, Any]) -> None:
 def _registry_from_table_payloads(payloads: list[tuple[PluginSpec | None, dict[str, Any]]]) -> SchemaRegistry:
     all_tables: dict[str, TableSpec] = {}
     raw_tables: dict[str, Any] = {}
+    table_owners: dict[str, str] = {}
     datasets: set[str] = set()
     version = 1
-    for _plugin, payload in payloads:
+    for plugin, payload in payloads:
         version = max(version, int(payload.get("version") or 1))
         for table_name, item in (payload.get("tables") or {}).items():
             if table_name in all_tables:
@@ -98,8 +128,16 @@ def _registry_from_table_payloads(payloads: list[tuple[PluginSpec | None, dict[s
             _validate_table(table)
             all_tables[table_name] = table
             raw_tables[table_name] = item
+            if plugin is not None:
+                table_owners[table_name] = plugin.name
             datasets.add(table.dataset_key)
-    return SchemaRegistry(version=version, tables=all_tables, datasets=datasets, raw={"version": version, "tables": raw_tables})
+    return SchemaRegistry(
+        version=version,
+        tables=all_tables,
+        datasets=datasets,
+        raw={"version": version, "tables": raw_tables},
+        table_owners=table_owners,
+    )
 
 
 def _parse_table(table_name: str, item: dict[str, Any]) -> TableSpec:
@@ -142,21 +180,43 @@ def _validate_routes(plugins: list[PluginSpec], registry: SchemaRegistry) -> Non
             for column in list(route.path_filters) + list(route.query_filters):
                 if column not in table.columns:
                     raise ValueError(f"query route {route.path} references unknown column {route.table}.{column}")
+            for param_name in route.path_filters.values():
+                if "{" + param_name + "}" not in route.path:
+                    raise ValueError(
+                        f"query route {route.path} path_filter {param_name!r} is not a path parameter"
+                    )
 
 
-def _filter_extra_overflow(table: TableSpec, overflow: dict[str, Any]) -> dict[str, Any]:
-    """Remove keys that must not be stored in the extra column.
+def _validate_plugins(plugins: list[PluginSpec], registry: SchemaRegistry) -> None:
+    commands: dict[str, str] = {}
+    normalizer_sources: dict[str, str] = {}
+    plan_names: dict[str, str] = {}
+    for plugin in plugins:
+        for command in plugin.commands:
+            previous = commands.setdefault(command.name, plugin.name)
+            if previous != plugin.name:
+                raise ValueError(f"duplicate command {command.name!r} in plugins {previous} and {plugin.name}")
+        for normalizer in plugin.normalizers:
+            previous = normalizer_sources.setdefault(normalizer.source_table, plugin.name)
+            if previous != plugin.name:
+                raise ValueError(
+                    f"duplicate normalizer source {normalizer.source_table!r} in plugins {previous} and {plugin.name}"
+                )
+            for target in normalizer.targets:
+                registry.require_table(target)
+        for plan in plugin.plans:
+            previous = plan_names.setdefault(plan.name, plugin.name)
+            if previous != plugin.name:
+                raise ValueError(f"duplicate plan {plan.name!r} in plugins {previous} and {plugin.name}")
 
-    Forbidden keys:
-    - raw, extra.raw, payload, response, result: these are API envelope fields,
-      not business data, and must not leak into extra.
-    - Any key that matches a declared column: prevents duplication.
-    """
-    _FORBIDDEN_EXTRA_KEYS = frozenset({"raw", "extra.raw", "payload", "response", "result"})
+
+def _filter_overflow(table: TableSpec, overflow: dict[str, Any]) -> dict[str, Any]:
+    """Remove envelope keys and declared columns from the overflow payload."""
+    _FORBIDDEN_OVERFLOW_KEYS = frozenset({"raw", "extra.raw", "payload", "response", "result"})
     declared = set(table.columns)
     return {
         k: v for k, v in overflow.items()
-        if k not in _FORBIDDEN_EXTRA_KEYS and k not in declared
+        if k not in _FORBIDDEN_OVERFLOW_KEYS and k not in declared
     }
 
 

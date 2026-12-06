@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import sqlite3
 from contextlib import closing
 from typing import Any
 
@@ -27,23 +29,42 @@ class IngestionService:
         for key in required:
             if key not in payload:
                 return self._failed_response(payload.get("message_id"), "missing_required_field", f"missing field: {key}")
-        message_id = str(payload["message_id"])
-        with closing(self.store.connect()) as conn:
-            existing_message = self.store.get_message(message_id)
-            existing_idem = self.store.find_message_by_idempotency_key(str(payload["idempotency_key"]))
-            mode = classify(existing_message, existing_idem, payload)
-            if mode == "duplicate_accepted":
-                return {"status": "duplicate_accepted", "message_id": message_id}
-            if mode in {"payload_hash_conflict", "idempotency_conflict"}:
-                return self._failed_response(message_id, mode, mode, status="conflict")
-            try:
-                # Apply normalizers before validation
-                expanded_tables = self._apply_normalizers(payload.get("tables") or [])
-                expanded_payload = {**payload, "tables": expanded_tables}
 
-                validated, skipped_rows = validate_payload(self.store.registry, expanded_payload, self.store.apply_scope_mappings)
-                conn.execute("BEGIN")
-                self._upsert_writing_message(conn, payload, retry=(mode == "retry"))
+        message_id = str(payload["message_id"])
+        validated: list[tuple[Any, dict[str, Any], list[dict[str, Any]]]] = []
+        content_hash: str | None = None
+        try:
+            expanded_tables = self._apply_normalizers(payload.get("tables") or [])
+            expanded_payload = {**payload, "tables": expanded_tables}
+            validated = validate_payload(self.store.registry, expanded_payload, self.store.apply_scope_mappings)
+            content_hash = _content_hash(payload["dataset_key"], validated)
+        except ValueError as exc:
+            self._record_failed_message(payload, str(exc), error_code=_error_code(str(exc)), content_hash=content_hash)
+            return self._error_response(message_id, str(exc))
+        except Exception as exc:
+            logger.exception("payload preparation failed for message %s", message_id)
+            self._record_failed_message(payload, str(exc), error_code="normalizer_error", content_hash=content_hash)
+            return self._failed_response(message_id, "normalizer_error", str(exc), status="failed")
+
+        conn: sqlite3.Connection | None = None
+        try:
+            with closing(self.store.connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                existing_message = self._get_message_on(conn, message_id)
+                existing_idem = self._get_message_by_idempotency_on(conn, str(payload["idempotency_key"]))
+                mode = classify(existing_message, existing_idem, payload, content_hash)
+                if mode == "duplicate_accepted":
+                    conn.commit()
+                    return {"status": "duplicate_accepted", "message_id": message_id}
+                if mode in {"payload_hash_conflict", "idempotency_conflict"}:
+                    conn.rollback()
+                    logger.warning(
+                        "ingestion conflict for message %s (%s); existing message left unchanged",
+                        message_id, mode,
+                    )
+                    return self._failed_response(message_id, mode, mode, status="conflict")
+
+                self._upsert_writing_message(conn, payload, retry=(mode == "retry"), content_hash=content_hash)
                 total_rows = 0
                 ingestion_job_id = self.store.job_id_for_producer(conn, payload["downloader_job_id"])
                 for table, scope_values, rows in validated:
@@ -72,25 +93,25 @@ class IngestionService:
                             datahub_now_text(),
                         ),
                     )
-                skipped_summary = [s.to_dict() for s in skipped_rows]
-                if skipped_rows:
-                    logger.info("message %s skipped %d empty wrapper rows: %s",
-                                payload["message_id"], len(skipped_rows), skipped_summary)
+                now_text = datahub_now_text()
                 conn.execute(
                     """
                     UPDATE ingestion_messages
-                    SET status = 'succeeded', row_count = ?, written_at = ?, error = NULL, updated_at = ?
+                    SET status = 'succeeded', row_count = ?, written_at = ?, error = NULL,
+                        received_payload_json = NULL, updated_at = ?
                     WHERE message_id = ?
                     """,
-                    (total_rows, datahub_now_text(), datahub_now_text(), payload["message_id"]),
+                    (total_rows, now_text, now_text, payload["message_id"]),
                 )
                 conn.execute(
                     """
                     UPDATE ingestion_jobs
-                    SET status = 'running', message_received = message_received + 1, row_count = row_count + ?, updated_at = ?
+                    SET status = 'running', message_received = message_received + 1,
+                        row_count = row_count + ?, updated_at = ?
                     WHERE downloader_job_id = ?
+                      AND status NOT IN ('succeeded','partial','failed','cancelled')
                     """,
-                    (total_rows, datahub_now_text(), payload["downloader_job_id"]),
+                    (total_rows, now_text, payload["downloader_job_id"]),
                 )
                 conn.commit()
                 return {
@@ -98,27 +119,19 @@ class IngestionService:
                     "message_id": payload["message_id"],
                     "table_count": len(validated),
                     "row_count": total_rows,
-                    "skipped_rows": len(skipped_rows),
-                    "skipped_details": skipped_summary,
                 }
-            except ValueError as exc:
-                if conn.in_transaction:
-                    conn.rollback()
-                self._record_failed_message(conn, payload, str(exc))
-                return self._error_response(payload.get("message_id"), str(exc))
-            except Exception as exc:
-                if conn.in_transaction:
-                    conn.rollback()
-                self._record_failed_message(conn, payload, str(exc), error_code="storage_error")
-                return self._failed_response(payload.get("message_id"), "storage_error", str(exc), status="failed")
+        except ValueError as exc:
+            _safe_rollback(conn)
+            self._record_failed_message(payload, str(exc), error_code=_error_code(str(exc)), content_hash=content_hash)
+            return self._error_response(message_id, str(exc))
+        except Exception as exc:
+            _safe_rollback(conn)
+            logger.exception("ingestion failed for message %s", message_id)
+            self._record_failed_message(payload, str(exc), error_code="storage_error", content_hash=content_hash)
+            return self._failed_response(message_id, "storage_error", str(exc), status="failed")
 
     def _apply_normalizers(self, tables: list[dict]) -> list[dict]:
-        """Expand tables using plugin normalizers before validation.
-
-        For each table payload, if a normalizer is registered for its table_name,
-        the normalizer handler is called to produce zero or more output table payloads.
-        Tables without normalizers pass through unchanged.
-        """
+        """Expand tables using plugin normalizers before validation."""
         if not self.normalizer_map:
             return tables
 
@@ -134,19 +147,15 @@ class IngestionService:
             handler = self._get_handler(plugin, normalizer)
             scope_values = table_payload.get("scope_values") or {}
             rows = table_payload.get("rows") or []
-            try:
-                expanded = handler(table_name, scope_values, rows)
-                for item in expanded:
-                    result.append({
-                        "table_name": item.get("table_name", ""),
-                        "scope_values": item.get("scope_values", scope_values),
-                        "rows": item.get("rows") or [],
-                    })
-                logger.info("normalizer %s expanded %s -> %d output tables (%d input rows)",
-                            normalizer.handler, table_name, len(expanded), len(rows))
-            except Exception:
-                logger.exception("normalizer %s failed for table %s", normalizer.handler, table_name)
-                raise
+            expanded = handler(table_name, scope_values, rows)
+            for item in expanded:
+                result.append({
+                    "table_name": item.get("table_name", ""),
+                    "scope_values": item.get("scope_values", scope_values),
+                    "rows": item.get("rows") or [],
+                })
+            logger.info("normalizer %s expanded %s -> %d output tables (%d input rows)",
+                        normalizer.handler, table_name, len(expanded), len(rows))
         return result
 
     def _get_handler(self, plugin: PluginSpec, normalizer: NormalizerSpec) -> Any:
@@ -155,26 +164,34 @@ class IngestionService:
             self._handler_cache[cache_key] = load_normalizer_handler(plugin, normalizer)
         return self._handler_cache[cache_key]
 
-    def _upsert_writing_message(self, conn, payload: dict[str, Any], *, retry: bool) -> None:
+    def _upsert_writing_message(
+        self,
+        conn: sqlite3.Connection,
+        payload: dict[str, Any],
+        *,
+        retry: bool,
+        content_hash: str,
+    ) -> None:
         raw_payload = self._json(payload)
         now_text = datahub_now_text()
         if retry:
             conn.execute(
                 """
                 UPDATE ingestion_messages
-                SET status = 'writing', table_count = ?, row_count = 0, received_payload_json = ?, error = NULL, updated_at = ?
+                SET status = 'writing', table_count = ?, row_count = 0, received_payload_json = ?,
+                    content_hash = ?, error = NULL, updated_at = ?
                 WHERE message_id = ?
                 """,
-                (len(payload.get("tables") or []), raw_payload, now_text, payload["message_id"]),
+                (len(payload.get("tables") or []), raw_payload, content_hash, now_text, payload["message_id"]),
             )
             return
         conn.execute(
             """
             INSERT INTO ingestion_messages(
               message_id, idempotency_key, ingestion_job_id, downloader_job_id, collect_run_id,
-              dataset_key, scope_key, payload_hash, status, table_count, row_count, received_payload_json,
-              received_at, created_at, updated_at
-            ) VALUES (?, ?, (SELECT ingestion_job_id FROM ingestion_jobs WHERE downloader_job_id = ?), ?, ?, ?, ?, ?, 'writing', ?, 0, ?, ?, ?, ?)
+              dataset_key, scope_key, payload_hash, content_hash, status, table_count, row_count,
+              received_payload_json, received_at, created_at, updated_at
+            ) VALUES (?, ?, (SELECT ingestion_job_id FROM ingestion_jobs WHERE downloader_job_id = ?), ?, ?, ?, ?, ?, ?, 'writing', ?, 0, ?, ?, ?, ?)
             """,
             (
                 payload["message_id"],
@@ -185,6 +202,7 @@ class IngestionService:
                 payload["dataset_key"],
                 payload.get("scope_key"),
                 payload["payload_hash"],
+                content_hash,
                 len(payload.get("tables") or []),
                 raw_payload,
                 now_text,
@@ -193,37 +211,81 @@ class IngestionService:
             ),
         )
 
-    def _record_failed_message(self, conn, payload: dict[str, Any], message: str, *, error_code: str | None = None) -> None:
-        code = error_code or _error_code(message)
+    def _record_failed_message(
+        self,
+        payload: dict[str, Any],
+        message: str,
+        *,
+        error_code: str,
+        content_hash: str | None = None,
+    ) -> None:
+        """Persist a failed message on its own committed connection.
+
+        The ingestion transaction may already be rolled back; failures must
+        still be auditable and must not mask the original error.
+        """
         now_text = datahub_now_text()
-        conn.execute(
-            """
-            INSERT INTO ingestion_messages(
-              message_id, idempotency_key, ingestion_job_id, downloader_job_id, collect_run_id,
-              dataset_key, scope_key, payload_hash, status, table_count, row_count, received_payload_json, error,
-              received_at, created_at, updated_at
-            ) VALUES (?, ?, (SELECT ingestion_job_id FROM ingestion_jobs WHERE downloader_job_id = ?), ?, ?, ?, ?, ?, 'failed', ?, 0, ?, ?, ?, ?, ?)
-            ON CONFLICT(message_id) DO UPDATE SET
-              status = 'failed', received_payload_json = excluded.received_payload_json, error = excluded.error, updated_at = ?
-            """,
-            (
-                payload.get("message_id"),
-                payload.get("idempotency_key"),
-                payload.get("downloader_job_id"),
-                payload.get("downloader_job_id"),
-                payload.get("collect_run_id"),
-                payload.get("dataset_key", ""),
-                payload.get("scope_key"),
-                payload.get("payload_hash", ""),
-                len(payload.get("tables") or []),
-                self._json(payload),
-                f"{code}: {message}",
-                now_text,
-                now_text,
-                now_text,
-                now_text,
-            ),
-        )
+        detail = message.removeprefix(f"{error_code}: ")
+        try:
+            with closing(self.store.connect()) as conn, conn:
+                conn.execute(
+                    """
+                    INSERT INTO ingestion_messages(
+                      message_id, idempotency_key, ingestion_job_id, downloader_job_id, collect_run_id,
+                      dataset_key, scope_key, payload_hash, content_hash, status, table_count, row_count,
+                      received_payload_json, error, received_at, created_at, updated_at
+                    ) VALUES (?, ?, (SELECT ingestion_job_id FROM ingestion_jobs WHERE downloader_job_id = ?), ?, ?, ?, ?, ?, ?, 'failed', ?, 0, ?, ?, ?, ?, ?)
+                    ON CONFLICT(message_id) DO UPDATE SET
+                      status = 'failed', received_payload_json = excluded.received_payload_json,
+                      content_hash = COALESCE(excluded.content_hash, ingestion_messages.content_hash),
+                      error = excluded.error, updated_at = ?
+                    WHERE ingestion_messages.status != 'succeeded'
+                    """,
+                    (
+                        payload.get("message_id"),
+                        payload.get("idempotency_key"),
+                        payload.get("downloader_job_id"),
+                        payload.get("downloader_job_id"),
+                        payload.get("collect_run_id"),
+                        payload.get("dataset_key", ""),
+                        payload.get("scope_key"),
+                        payload.get("payload_hash", ""),
+                        content_hash,
+                        len(payload.get("tables") or []),
+                        self._json(payload),
+                        f"{error_code}: {detail}",
+                        now_text,
+                        now_text,
+                        now_text,
+                        now_text,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE ingestion_jobs
+                    SET message_failed = message_failed + 1, updated_at = ?
+                    WHERE downloader_job_id = ?
+                      AND status NOT IN ('succeeded','partial','failed','cancelled')
+                    """,
+                    (now_text, payload.get("downloader_job_id")),
+                )
+        except sqlite3.IntegrityError:
+            logger.warning(
+                "failed ingestion message %s was not recorded: idempotency_key %r is already owned by another message",
+                payload.get("message_id"), payload.get("idempotency_key"),
+            )
+        except Exception:
+            logger.exception("failed to persist failed ingestion message %s", payload.get("message_id"))
+
+    @staticmethod
+    def _get_message_on(conn: sqlite3.Connection, message_id: str) -> dict[str, Any] | None:
+        row = conn.execute("SELECT * FROM ingestion_messages WHERE message_id = ?", (message_id,)).fetchone()
+        return dict(row) if row else None
+
+    @staticmethod
+    def _get_message_by_idempotency_on(conn: sqlite3.Connection, idempotency_key: str) -> dict[str, Any] | None:
+        row = conn.execute("SELECT * FROM ingestion_messages WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
+        return dict(row) if row else None
 
     def _error_response(self, message_id: str | None, message: str) -> dict[str, Any]:
         return self._failed_response(message_id, _error_code(message), message)
@@ -234,6 +296,32 @@ class IngestionService:
     @staticmethod
     def _json(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _content_hash(dataset_key: str, validated: list[tuple[Any, dict[str, Any], list[dict[str, Any]]]]) -> str:
+    canonical = {
+        "dataset_key": dataset_key,
+        "tables": [
+            {
+                "table_name": table.table_name,
+                "scope_values": scope_values,
+                "rows": rows,
+            }
+            for table, scope_values, rows in validated
+        ],
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _safe_rollback(conn: sqlite3.Connection | None) -> None:
+    if conn is None:
+        return
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.ProgrammingError:
+        pass
 
 
 def _error_code(message: str) -> str:

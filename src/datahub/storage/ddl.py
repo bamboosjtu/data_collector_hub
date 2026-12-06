@@ -4,7 +4,6 @@ import sqlite3
 
 from src.datahub.core.specs import TableSpec
 
-
 INGEST_META_COLUMNS = {
     "_ingest_message_id": "TEXT",
     "_ingest_job_id": "TEXT",
@@ -54,6 +53,7 @@ def create_metadata_tables(conn: sqlite3.Connection) -> None:
           dataset_key TEXT NOT NULL,
           scope_key TEXT,
           payload_hash TEXT NOT NULL,
+          content_hash TEXT,
           status TEXT NOT NULL,
           table_count INTEGER DEFAULT 0,
           row_count INTEGER DEFAULT 0,
@@ -188,6 +188,16 @@ def create_metadata_tables(conn: sqlite3.Connection) -> None:
           ON scheduled_runs(plan_name);
         CREATE INDEX IF NOT EXISTS idx_scheduled_run_steps_run
           ON scheduled_run_steps(run_id);
+        CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_status
+          ON ingestion_jobs(status);
+        CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_source
+          ON ingestion_jobs(source);
+        CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_parent
+          ON ingestion_jobs(parent_job_id);
+        CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_trigger
+          ON ingestion_jobs(trigger_key);
+        CREATE INDEX IF NOT EXISTS idx_table_writes_table
+          ON table_writes(table_name);
         """
     )
 
@@ -196,18 +206,27 @@ def create_business_table(conn: sqlite3.Connection, table: TableSpec) -> None:
     column_sql: list[str] = []
     for column in table.columns.values():
         null_sql = "NULL" if column.nullable else "NOT NULL"
-        column_sql.append(f"{column.name} {_sqlite_type(column.type)} {null_sql}")
+        column_sql.append(f"{quote_ident(column.name)} {sqlite_type(column.type)} {null_sql}")
     for name, definition in INGEST_META_COLUMNS.items():
-        column_sql.append(f"{name} {definition}")
+        column_sql.append(f"{quote_ident(name)} {definition}")
     constraints: list[str] = []
     if table.primary_key:
-        constraints.append(f"UNIQUE({', '.join(table.primary_key)})")
+        constraints.append(f"UNIQUE({', '.join(quote_ident(name) for name in table.primary_key)})")
     if table.write_mode == "append":
         constraints.append("UNIQUE(_ingest_message_id, _ingest_row_index)")
-    conn.execute(f"CREATE TABLE IF NOT EXISTS {table.table_name} ({', '.join(column_sql + constraints)})")
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {quote_ident(table.table_name)} ({', '.join(column_sql + constraints)})"
+    )
     for name in table.scope_column_names:
-        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table.table_name}_{name} ON {table.table_name}({name})")
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {quote_ident(f'idx_{table.table_name}_{name}')} "
+            f"ON {quote_ident(table.table_name)}({quote_ident(name)})"
+        )
 
 
-def _sqlite_type(column_type: str) -> str:
+def sqlite_type(column_type: str) -> str:
     return {"integer": "INTEGER", "number": "REAL", "json": "TEXT"}.get(column_type, "TEXT")
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'

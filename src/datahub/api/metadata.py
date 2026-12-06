@@ -40,11 +40,13 @@ def build_metadata_router(plugins: list[PluginSpec], registry: SchemaRegistry) -
 
 
 def _plugin_dict(plugin: PluginSpec, registry: SchemaRegistry) -> dict[str, Any]:
-    datasets = {
-        table.dataset_key
-        for table in registry.tables.values()
-        if plugin.tables_path is not None and table.table_name in (registry.raw.get("tables") or {})
-    }
+    owned_tables = [
+        table for table in registry.tables.values()
+        if registry.table_owners.get(table.table_name) == plugin.name
+    ]
+    if not registry.table_owners:
+        owned_tables = list(registry.tables.values()) if plugin.tables_path is not None else []
+    datasets = {table.dataset_key for table in owned_tables}
     return {
         "name": plugin.name,
         "version": plugin.version,
