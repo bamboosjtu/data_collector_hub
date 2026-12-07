@@ -1,235 +1,238 @@
 # DataCollectorHub
 
-DataCollectorHub 是独立 DataHub 服务。它通过插件声明 schema、采集计划、trigger 和 query routes，接收标准 TableBatch v1，负责 schema 校验、幂等写入、SQLite 存储、API key 授权和下游查询 API。
+DataCollectorHub 是独立的数据采集工作台：插件声明数据源、schema、命令、采集计划和查询路由；DataHub 负责 TableBatch 校验、幂等写入、SQLite 存储、API key 授权和下游查询。
 
-`downloader-dcp` 是外部 producer。DataCollectorHub 不实现 DCP 登录、页面抓取、瑞数、加密、分页、Cookie、业务参数派生或 DCP 协议细节。
+`downloader-dcp` 是外部 producer。DataHub 不实现 DCP 登录、页面抓取、加密、分页、Cookie 或 DCP 协议参数。
 
-## MVP Status
+## 状态
 
-DCP MVP 已封板（2026-06-12），P5 系列加固已完成。当前能力：
+- 生产基线：DCP 计划/项目/安全域已接入；fan-out、熔断、原地重试、计划调度和 `/ops` 本机运维界面可用。
+- 第二个数据源（ECP）目前是独立采集脚本/设计，尚未接入 DataHub 插件。
+- 测试基线：`uv run --extra dev pytest tests/unit tests/integration -q` 全绿；具体数量以当前 CI 为准。
 
-- 基础域：年度计划、项目进度、关键人员 — 全量通过
-- 项目域：杆塔、变电站、架线区段 fan-out（max_concurrency=5）— replace_scope 入库，远端删除数据不再残留
-- 安全域：站班会 890 天回补 — 303,548 行，890/890 succeeded
-- Fan-out 熔断器：date 和 project fan-out 均已验证
-- Fan-out transient retry：session_expired / timeout 等可恢复错误自动重试（最多 2 次），不计入 consecutive failures；插件可通过 `transient_error_keywords` 扩展
-- Fan-out auto-retry：子任务失败后自动原地重试一次（不创建新 job）
-- Job 原地 retry：重试失败 job 时复用同一 ingestion_job_id，不创建新 job
-- 项目域去重：multi-year fan-out 显式按 projectCode 去重
-- Jobs 服务端分页：支持 limit/offset/status/source/q 等过滤，/ops UI 完整支持
-- SQLite 稳定性：WAL + busy_timeout，connection-per-operation；启动时按 registry 差异自动新增缺失列
+## 架构
 
-> 2026-12 安全与数据正确性加固：API Key 校验改为 fail-closed；删除默认公开的 dev key 自动注入；移除表名 SQL 注入；查询路由强制 limit 上限；失败入库批次落库；修复部分列 upsert 置 NULL、scope 删除错误、空快照 no-op、长任务 stale 误杀等问题；plan 长步骤每轮询刷新心跳，关闭时以 cancelled 收口。详见 git 提交记录。
+```text
+src/datahub/
+  app.py                  FastAPI factory + lifespan 后台线程
+  settings.py             环境变量配置
+  core/
+    connectors.py         connector 工厂（按 connector.type）
+    plugin_loader.py      plugin.yaml/tables.yaml 加载与校验
+    registry.py           schema registry + 行校验
+    trigger_runtime.py    /sync 传输、状态轮询
+    fanout_scheduler.py   fan-out 调度
+    time_utils.py         DataHub 时区
+    services/             job / collection plan
+  ingestion/              TableBatch v1、幂等、事务写入
+  storage/                SQLite DDL/迁移/写入模式/存储 mixin
+  api/                    health/metadata/ingestion/admin/ops/schedules/query
 
-详见 [docs/devlog/dcp-mvp-final-acceptance.md](docs/devlog/dcp-mvp-final-acceptance.md)。
+plugins/dcp/
+  plugin.yaml             connector、commands、plans、query_routes、瞬态错误关键字
+  tables.yaml             DCP 业务表 schema、write_mode、scope、indexes
+  normalizers.py          DCP 响应 → TableBatch
+  fan_out.py              fan-out handler
 
-## Quick Start
+scripts/                  备份、API key、环境检查、smoke 检查
+tests/                    unit / integration
+```
 
-### 1. 配置环境变量
+### 核心流程
 
-开发环境：
+1. **触发**：`POST /ingestion/v1/jobs` 或计划调度 → `JobService` → 外部 `/sync` 或 plugin handler。
+2. **入库**：producer 回调 `POST /ingestion/v1/table-batches` → schema 校验 → 幂等检查 → 单事务写业务表与元数据。
+3. **查询**：插件 `query_routes` 动态注册；按 `query_filters` 显式参数过滤，返回 `{items,total,limit,offset}`。
+4. **fan-out**：父 job 按 item 提交子 job；scheduler 负责租约、并发、冷却、重试、熔断和关闭。
+5. **计划**：插件 `plans` seed 到 `scheduled_plans`；scheduler tick 到点触发，run 步骤按顺序执行。
+
+## 快速开始
+
+### 1. 环境
 
 ```powershell
 $env:DATAHUB_DEV_MODE = "1"
 $env:DATAHUB_CALLBACK_API_KEY = "dev-ingestion-key"
-```
-
-生产环境必须设置 `DATAHUB_DEV_MODE=0` 和显式的 `DATAHUB_CALLBACK_API_KEY`。默认 `DATAHUB_DEV_MODE=0`，不会自动创建 dev key。
-
-### 2. 启动 DataHub
-
-```powershell
 uv run python run.py
 ```
 
-`run.py` 使用 `uvicorn src.datahub.app:create_app --factory` 启动，后台线程只在应用 lifespan 中启动。
+开发模式首次启动会创建 `dev-admin-key`（admin/ingestion/query）和 `dev-ingestion-key`（ingestion）。生产必须设置 `DATAHUB_DEV_MODE=0` 并显式配置 `DATAHUB_CALLBACK_API_KEY`；不会自动创建 dev key。
 
-启动后确认：
+确认：
 
 ```powershell
 curl http://localhost:8000/health
-# {"status":"ok","service":"datahub","schema_version":N}
+curl http://localhost:8000/health/ready
 ```
 
-### 3. 创建 API Key
-
-开发模式（`DATAHUB_DEV_MODE=1`）首次启动会创建：
-
-- `dev-admin-key`：scopes = admin, ingestion, query
-- `dev-ingestion-key`：scopes = ingestion
-
-生产模式不会自动创建 key。使用管理脚本创建第一个 admin key：
+### 2. 创建 API key
 
 ```powershell
 uv run python scripts/create_api_key.py --name bootstrap-admin --scopes admin
 ```
 
-之后可用：
+后续可通过 `POST /admin/api-keys` 创建 query/ingestion key。
 
-```powershell
-curl -X POST http://localhost:8000/admin/api-keys ^
-  -H "X-API-Key: <admin-token>" ^
-  -H "Content-Type: application/json" ^
-  -d "{\"name\":\"reporting\",\"scopes\":[\"query\"]}"
-```
-
-### 4. 启动 downloader-dcp
+### 3. 启动 producer
 
 ```powershell
 cd downloader-dcp
 uv run python -m downloader_dcp
-# 默认运行在 http://localhost:8010
+# 默认 http://localhost:8010
 ```
 
-DCP 站点凭证需在 downloader-dcp 侧配置。回调需要携带 `X-API-Key: <ingestion token>`；如果 downloader-dcp 不支持 per-job header，请在其全局 sink header 中配置。
+DCP 凭证在 producer 侧配置；回调必须携带 `X-API-Key: <ingestion token>`。
 
-### 5. 跑测试
+### 4. 触发与查看
 
 ```powershell
-# 单元测试（无外部依赖）
-uv run --extra dev pytest tests/unit/ -v
-
-# 集成测试（需要 SQLite，不需要外部服务）
-uv run --extra dev pytest tests/integration/ -v
-
-# 全量本地测试
-uv run --extra dev pytest tests/unit/ tests/integration/ -q
+uv run python -m src.datahub.cli commands
+uv run python -m src.datahub.cli trigger refresh_annual_plans_current
+uv run python -m src.datahub.cli jobs
 ```
 
-E2E 测试：旧的 `tests/e2e` 套件已移除（见 [tests/README.md](tests/README.md)）。真实 DCP 联调使用 [docs/runbook/dcp-mvp-smoke-run.md](docs/runbook/dcp-mvp-smoke-run.md) 中的人工验收步骤。
+本机运维界面：<http://127.0.0.1:8000/ops>。`/ops` 仅接受 loopback 请求，不需要 API key；本机 admin/query API 同样免 key，远端仍强制认证。
 
-或使用 smoke 脚本（需要 DataHub 运行）：
+### 5. 测试
+
+```powershell
+uv run --extra dev pytest tests/unit tests/integration -q
+uv run --extra dev ruff check src plugins tests scripts
+```
+
+`scripts/mvp_smoke_check.py` 需要 DataHub 已运行：
 
 ```powershell
 uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 ```
 
-### 6. 触发采集
-
-```powershell
-# CLI 方式
-uv run python -m src.datahub.cli commands                    # 列出可用命令
-uv run python -m src.datahub.cli trigger refresh_annual_plans_current
-uv run python -m src.datahub.cli jobs                        # 查看 jobs
-uv run python -m src.datahub.cli retry <job_id>              # 重试失败 job
-
-# API 方式
-curl -X POST http://localhost:8000/ingestion/v1/jobs ^
-  -H "X-API-Key: dev-admin-key" ^
-  -H "Content-Type: application/json" ^
-  -d "{\"command\":\"refresh_annual_plans_current\"}"
-```
-
-完整 smoke 流程见 [docs/runbook/dcp-mvp-smoke-run.md](docs/runbook/dcp-mvp-smoke-run.md)。
-
-## Architecture
-
-```text
-src/datahub/
-  app.py                  # FastAPI app factory + lifespan-managed background threads
-  settings.py             # environment-backed settings
-  core/                   # plugin loading, registry, trigger runtime, fanout scheduler, time_utils
-    services/             # job_service/job_types/child_retry, collection_plan_service/plan_executor/plan_types
-  ingestion/              # TableBatch v1 models, validation, idempotency, service
-  storage/                # SQLite DDL, migrations, metadata tables, write modes, fanout/schedule/auth mixins
-  api/                    # health, metadata, ingestion, admin, ops, schedules, query routes
-
-plugins/
-  dcp/
-    plugin.yaml           # connector type/base_url, commands, plans, query routes, transient keywords
-    tables.yaml           # 12 DCP business table schemas（含 query 索引声明）
-    normalizers.py        # 6 normalizers (plan_sgcc_year, plan_progress, plan_dept_key_personnel, line_section, substation, daily_meeting)
-    fan_out.py            # project/date fan-out handlers
-
-scripts/
-  backup_sqlite.py        # SQLite 在线备份 + integrity_check
-  create_api_key.py       # 引导/应急创建 API key
-  mvp_check_env.py        # 环境变量完整性检查
-  mvp_smoke_check.py      # MVP smoke 验证（9 项检查）
-
-tests/
-  unit/                   # 纯逻辑测试
-  integration/            # 集成测试
-```
-
-采集计划由 `plugin.yaml` 的 `plans` 声明，core 只负责 seed 和执行；core 中不再包含 DCP 命令名、计划名或错误文案。
-
 ## API
 
-认证：除 `GET /`、`GET /health`、`GET /health/ready`、`GET /ops` 页面外，所有 API 都需要 `X-API-Key`，并按 scope 校验（`admin` / `ingestion` / `query`）。缺失或无效 key 返回 401，scope 不足返回 403。
+认证规则：
 
-- `GET /health` — 基础存活检查
-- `GET /health/ready` — 就绪检查（DB 连通性、fanout 线程状态；DB 故障返回 503）
-- `GET /metadata` / `GET /plugins` / `GET /schemas` / `GET /schemas/{table_name}` — query scope
-- `POST /ingestion/v1/jobs` — 触发采集（ingestion）
-- `GET /ingestion/v1/jobs` — Job 列表（分页 + 过滤，admin）
-- `GET /ingestion/v1/jobs/summary` — Job 状态统计摘要（admin）
-- `GET /ingestion/v1/jobs/{id}` — Job 详情（admin；`?include_producer_status=true` 才返回 producer 原始状态）
-- `GET /ingestion/v1/jobs/{id}/children` — 子任务列表（admin）
-- `GET /ingestion/v1/fanout-runs` — fan-out run 列表（admin）
-- `GET /ingestion/v1/jobs/{id}/fanout` — fan-out 详情（admin）
-- `POST /ingestion/v1/jobs/{id}/retry` — 原地重试失败 job（复用同一 job_id，ingestion）
-- `POST /ingestion/v1/jobs/{id}/retry-failed-children` — 重试 fan-out 失败子任务（ingestion）
-- `POST /ingestion/v1/table-batches` — 入库回调（ingestion）
-- `GET /ingestion/v1/messages` / `GET /ingestion/v1/messages/{id}`（admin；默认不返回原始载荷，`?include_payload=true` 显式获取）
-- `GET /ingestion/v1/table-writes`（admin）
-- `POST /admin/api-keys` / `GET /admin/api-keys` / `DELETE /admin/api-keys/{key_id}`（admin）
-- `GET /admin/schedules/plans` / `GET /admin/schedules/plans/{name}`（admin）
-- `PUT /admin/schedules/plans/{name}/enabled` — 启用/停用计划（admin，body `{"enabled": true}`）
-- `POST /admin/schedules/plans/{name}/run` — 手动触发计划（admin）
-- `GET /admin/schedules/runs` / `GET /admin/schedules/runs/{id}`（admin）
-- `GET /ops` — Admin UI（Commands / Jobs / Fan-out / Schedules / Tables；API key 仅存于 sessionStorage）
-- `GET /api/v1/ops/table-stats?table=<registered_table>` — 业务表行数统计（admin）
-- Dynamic query routes from plugin `query_routes`（query，支持 `limit` 1..max_limit、`offset`，返回 `{items,total,limit,offset}`）
+- `GET /`、`GET /health`、`GET /health/ready` 公开。
+- `GET /ops` 仅 loopback。
+- loopback 客户端的 admin/query API 免 key；远端必须 `X-API-Key`。
+- ingestion API 始终需要 `ingestion` scope，不享受 loopback 免认证。
+- 缺失/无效 key → 401；scope 不足 → 403。
 
-## Environment Variables
+主要端点：
 
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `DATAHUB_DB_PATH` | `data/datahub_mvp.db` | SQLite 数据库路径 |
+| 端点 | Scope | 说明 |
+|---|---|---|
+| `POST /ingestion/v1/jobs` | ingestion | 触发命令 |
+| `GET /ingestion/v1/jobs` | admin | 分页/过滤 job |
+| `GET /ingestion/v1/jobs/summary` | admin | 状态汇总 |
+| `GET /ingestion/v1/jobs/{id}` | admin | job 详情；`include_producer_status=true` 可选 |
+| `GET /ingestion/v1/jobs/{id}/children` | admin | 子 job |
+| `GET /ingestion/v1/fanout-runs` | admin | fan-out run 列表 |
+| `GET /ingestion/v1/jobs/{id}/fanout` | admin | fan-out 详情 |
+| `POST /ingestion/v1/jobs/{id}/retry` | ingestion | 原地重试 |
+| `POST /ingestion/v1/jobs/{id}/retry-failed-children` | ingestion | 重试失败子项 |
+| `POST /ingestion/v1/table-batches` | ingestion | TableBatch 回调 |
+| `GET /ingestion/v1/messages` | admin | 消息审计；`include_payload=true` 才返回原始载荷 |
+| `GET /ingestion/v1/table-writes` | admin | 写入审计 |
+| `POST/GET/DELETE /admin/api-keys` | admin | API key 管理 |
+| `GET /admin/schedules/plans` | admin | 计划列表 |
+| `PUT /admin/schedules/plans/{name}/enabled` | admin | 启停计划 |
+| `POST /admin/schedules/plans/{name}/run` | admin | 手动触发计划 |
+| `GET /admin/schedules/runs` | admin | 计划 run 列表 |
+| `POST /admin/plugins/validate` | admin | 校验插件目录；变更需重启生效 |
+| `POST /admin/maintenance/purge-failed-payloads` | admin | 清理过期失败 payload |
+| `GET /metadata`、`/plugins`、`/schemas` | query | 元数据 |
+| `GET /api/v1/ops/table-stats` | admin | 表行数 |
+| 插件 `query_routes` | query | 等值过滤 + limit/offset |
+
+查询参数由 `query_filters` 动态声明到 OpenAPI；`limit` 范围 `1..max_limit`，`offset >= 0`。响应统一为 `{items,total,limit,offset}`。
+
+所有响应带：
+
+```text
+X-DataHub-Timezone: Asia/Shanghai
+X-DataHub-Time-Format: local-wall-clock
+```
+
+## 插件契约
+
+`plugin.yaml`：
+
+```yaml
+name: dcp
+version: 10
+connector:
+  type: downloader_sync      # downloader_sync / external_sync / http_json / 自定义 factory
+  base_url: http://localhost:8010
+  timeout_seconds: 30
+commands:
+  - name: refresh_annual_plans_current
+    trigger: {type: downloader_sync, job_type: annual_plans}
+plans:
+  - name: dcp_daily_update
+    schedule_type: daily
+    schedule_time: "02:00"
+    config: {steps: [...]}
+transient_error_keywords: [session_expired]
+```
+
+`tables.yaml`：
+
+```yaml
+version: 7
+tables:
+  dcp_plan_year_project:
+    dataset_key: plan_sgcc_year
+    write_mode: upsert
+    primary_key: [year, prjCode]
+    scope_column_names: [year]
+    indexes: [[prjCode]]
+    columns:
+      year: {type: string, nullable: false}
+      prjCode: {type: string, nullable: false}
+      prjName: {type: string, nullable: true}
+```
+
+- 表 schema 变更必须升 `version`；启动校验列类型/NOT NULL/checksum，漂移拒绝启动。
+- 缺失可空列自动 `ALTER TABLE ADD COLUMN`；新增 NOT NULL 列必须显式迁移。
+- `query_filters` 列建议声明 `indexes`。
+- 插件目录隔离加载；坏插件默认跳过并在 `/health/ready` 报告；`DATAHUB_STRICT_PLUGINS=1` 恢复 fail-fast。
+- 插件变更不支持热应用，必须重启。
+
+## 配置
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DATAHUB_DB_PATH` | `data/datahub_mvp.db` | SQLite 路径 |
 | `DATAHUB_PLUGIN_DIR` | `plugins` | 插件目录 |
-| `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调基础 URL |
-| `DATAHUB_CALLBACK_API_KEY` | 无（dev 模式自动填充 `dev-ingestion-key`） | 回调 API Key，**生产环境必须显式配置** |
-| `DATAHUB_DEV_MODE` | `0` | dev 模式开关；仅 `1` 时创建公开 dev key 并输出 `db_path` |
-| `DATAHUB_STRICT_PLUGINS` | `0` | `1` 时任一插件加载失败即启动失败；默认跳过坏插件并由 `/health/ready` 报告 |
-| `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败消息原始 payload 保留天数；0 关闭自动清理 |
-| `DATAHUB_INGEST_WORKERS` | `2` | 入库 `asyncio` 专用线程池上限；避免默认线程池无限排队 |
-| `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 采集调度器开关 |
-| `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度器 tick 间隔（秒） |
-| `DATAHUB_TIMEZONE` | `Asia/Shanghai` | DataHub 默认业务时区（计划可按 plan.timezone 覆盖） |
+| `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调 URL |
+| `DATAHUB_CALLBACK_API_KEY` | 无（dev 自动 `dev-ingestion-key`） | 回调 key；生产必填 |
+| `DATAHUB_DEV_MODE` | `0` | dev key/`db_path` 输出 |
+| `DATAHUB_STRICT_PLUGINS` | `0` | 1=坏插件 fail-fast |
+| `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败 payload 保留天数；0 关闭 |
+| `DATAHUB_INGEST_WORKERS` | `2` | 入库线程池上限 |
+| `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | 空=false | 计划调度器开关 |
+| `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度 tick |
+| `DATAHUB_TIMEZONE` | `Asia/Shanghai` | 业务时区 |
 
-采集计划默认全部 disabled。启动后在 `/ops` 的 Schedules 页或通过 `POST /admin/schedules/plans/{name}/run` 手动触发；需要定时运行的计划请显式启用。
+## 存储与并发
 
-## Current Limitations
+- SQLite WAL，`busy_timeout=30s`，`synchronous=NORMAL`，每操作独立连接。
+- 入库使用 `BEGIN IMMEDIATE`，幂等判断和业务表写入在同一事务。
+- fan-out tick 的 item 终态更新按 tick 批量提交；submission/retry 即时提交。
+- 应用层写队列尚未实现；极端并发下仍可能排队。
+- 失败消息原始 payload 默认保留 30 天，启动时清理；成功消息会清空原始 payload。
 
-- SQLite 单写者；fan-out 并发受 `max_concurrency` 和 `cooldown_seconds` 共同控制
-- 成功入库后 `ingestion_messages.received_payload_json` 会被清空；失败批次保留原始载荷供 admin 排障（默认 API 不返回）
-- 回调认证为强制模式；downloader-dcp 必须发送 `X-API-Key`（推荐在其全局 sink header 中配置）
-- connector 由 `connector.type` 经 `core/connectors.py` 工厂构建；内置 `downloader_sync`/`external_sync`/`http_json` 均走 `/sync`，插件可注册自定义 factory
-- 插件按目录隔离加载：坏插件默认跳过，`/health/ready` 返回 `degraded` 和失败明细；`POST /admin/plugins/validate` 可校验目录，变更仍需重启生效
-- schema 变更必须同时升 `tables.yaml` 的 `version`：启动会校验列类型/NOT NULL 与 version checksum，漂移时拒绝启动并提示迁移
-- fan-out tick 的 item 终态更新在 tick 结束时批量提交；submission/retry 仍即时写入，应用层写队列留作极致并发优化
-- fanout scheduler 始终运行（当有 connector 时），无独立开关
-- 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次
-- 查询路由只支持等值过滤和 limit/offset 分页，不支持复杂排序/全文检索
+## 已知边界
 
-## Scripts
+- SQLite 单写者；fan-out 并发受 `max_concurrency` 与 `cooldown_seconds` 控制。
+- 查询只支持等值过滤和 limit/offset，不支持排序/全文检索。
+- 计划 run 的并发创建由 `BEGIN IMMEDIATE` 原子去重；跨进程仍依赖单 DB 写锁。
+- `/ops` 仅本机；不要把它暴露到公网或不可信反向代理。
+- ECP 采集脚本仍在 `tmp/ecp_attach.py`，未纳入 DataHub 插件。
 
-| 脚本 | 说明 |
-|------|------|
-| `scripts/backup_sqlite.py` | SQLite 在线备份（含 integrity_check） |
-| `scripts/create_api_key.py` | 引导/应急创建 API key |
-| `scripts/mvp_check_env.py` | 环境变量完整性检查 |
-| `scripts/mvp_smoke_check.py` | MVP smoke 验证（9 项检查） |
+## 文档
 
-## Packaging
-
-仓库以源码运行（`uv run python run.py`）。`uv build` 生成的 wheel 包含 `src`、`plugins` 和 `run.py`，并保留 `datahub` console script；安装后仍需通过环境变量指定可写的 `DATAHUB_DB_PATH`。
-
-## Documentation
-
-- [docs/design/ecp-plugin-design.md](docs/design/ecp-plugin-design.md) — ECP 采集插件设计（附件、表格抽取、列映射/AI）
-- [docs/runbook/mvp-ops-runbook.md](docs/runbook/mvp-ops-runbook.md) — 运维手册（环境变量、启动顺序、备份、常见问题）
-- [docs/runbook/mvp-release-checklist.md](docs/runbook/mvp-release-checklist.md) — 发布前验收清单
-- [docs/devlog/dcp-mvp-final-acceptance.md](docs/devlog/dcp-mvp-final-acceptance.md) — 最终联调验收报告（历史记录）
-- [docs/runbook/dcp-mvp-smoke-run.md](docs/runbook/dcp-mvp-smoke-run.md) — DCP smoke 运行手册
+- [ARCHITECTURE.md](ARCHITECTURE.md) — 当前架构与数据流
+- [SQLite-Single-Writer.md](SQLite-Single-Writer.md) — SQLite 并发与写入模型
+- [docs/runbook/operations.md](docs/runbook/operations.md) — 运维手册
+- [docs/runbook/release-checklist.md](docs/runbook/release-checklist.md) — 发布检查清单
+- [docs/design/ecp-plugin-design.md](docs/design/ecp-plugin-design.md) — ECP 采集设计

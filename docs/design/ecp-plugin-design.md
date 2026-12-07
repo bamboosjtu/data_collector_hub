@@ -1,7 +1,7 @@
 # ECP 数据采集插件设计方案
 
-> 状态：设计稿（未实现）  
-> 输入分析对象：`tmp/ecp_attach.py`（ECP2.0 公告附件下载脚本，597 行）  
+> 状态：独立采集脚本已实现；DataHub 插件化设计待实施  
+> 输入分析对象：`tmp/ecp_attach.py`（ECP2.0 公告附件下载 + 表格 CSV 脚本）  
 > 适用项目：DataCollectorHub（自研数据采集工作台）  
 > 目标：把 ECP 作为第二个数据源接入，同时保持 core 通用、plugin 隔离、数据可重放可审计。
 
@@ -94,9 +94,10 @@
 
 2026-12-06 实际采集（最近 3 天，含两个栏目）：
 
-- 共 144 条：结果公告 90 条，候选人公示 54 条。
-- 116 条成功（129 个 PDF、176 个 CSV，同表头多页已合并）；28 条无附件，记为 `no_attachment`。
-- 重复运行 144 条全部跳过；`.sign` 等非 PDF 成员不保存。
+- 当前已采集 211 条：中标采购公告 108 条、中标候选人公示 103 条。
+- 167 条有表格结果（184 个 PDF、291 个 CSV，同表头多页已合并）；43 条无附件，1 条有 PDF 但无表格。
+- 最近 3 天窗口重复运行 69 条全部跳过；`.sign` 等非 PDF 成员不保存。
+- 文件按 `data/ecp_attachments/中标采购公告/`、`data/ecp_attachments/中标候选人公示/` 分目录，各自维护 `_ecp_batch.csv`。
 - 表格抽取使用 `pdfplumber`；同表头连续页已合并，多表输出 `_p{page}_t{index}.csv`。
 
 补充实测（2026-12-06）：
@@ -619,7 +620,7 @@ payload_hash = sha256(canonical tables payload)
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| Phase 0 | core：connector adapter（已完成）、artifact store、`ingest_batch` context、schema 迁移增强 | DCP 不受影响；ECP 可用 fake adapter |
+| Phase 0 | core：connector adapter（已完成）、schema 迁移增强（已完成）、artifact store、`ingest_batch` context | DCP 不受影响；ECP 可用 fake adapter |
 | Phase 1 | ECP client + `searchList` 栏目分页/日期窗口 + notice/HTML 表格 | 能发现并入库指定栏目公告；不重复发现 |
 | Phase 2 | 附件 zip/artifact + `ecp_attachment` + `标题 _日期.pdf` 命名 + 保留策略 | 重复抓取不重复落文件；文件名符合规范；可下载/审计 |
 | Phase 3 | PDF/Office/HTML 表格抽取 + L2 快照 | 文本型 PDF 表格抽取成功率/失败可观测 |
