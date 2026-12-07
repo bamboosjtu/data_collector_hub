@@ -20,7 +20,7 @@ from src.datahub.api import (
 from src.datahub.api.auth import require_scope
 from src.datahub.core.connectors import build_trigger_clients, connector_metadata
 from src.datahub.core.fanout_scheduler import start_fanout_scheduler
-from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_all_plugins
+from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_plugins
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanService
 from src.datahub.core.services.job_service import JobService
@@ -83,7 +83,17 @@ def create_app(
     trigger_clients: dict[str, ConnectorClient] | None = None,
 ) -> FastAPI:
     active_settings = settings or Settings.from_env()
-    plugins = load_all_plugins(active_settings.plugin_dir)
+    plugins, plugin_failures = load_plugins(
+        active_settings.plugin_dir,
+        strict=active_settings.strict_plugins,
+    )
+    if plugin_failures:
+        logger.error(
+            "loaded %d plugins with %d failure(s): %s",
+            len(plugins),
+            len(plugin_failures),
+            ", ".join(f"{failure.directory}: {failure.error}" for failure in plugin_failures),
+        )
     registry = load_registry_from_plugins(plugins)
     active_store = store or DataHubStore(active_settings.db_path, registry, scope_mappings=build_scope_map(plugins))
     active_store.init_schema(dev_mode=active_settings.dev_mode)
@@ -160,6 +170,7 @@ def create_app(
     app = FastAPI(title="DataCollectorHub MVP", version="1.0.0", lifespan=lifespan)
     app.state.settings = active_settings
     app.state.plugins = plugins
+    app.state.plugin_failures = plugin_failures
     app.state.registry = registry
     app.state.store = active_store
     app.state.trigger_clients = clients
@@ -174,7 +185,29 @@ def create_app(
         logger.warning("RequestValidationError %s %s: %s", request.method, request.url.path, errors)
         return JSONResponse(status_code=422, content={"detail": errors})
 
-    app.include_router(build_health_router(registry, store=active_store, settings=active_settings))
+    app.include_router(
+        build_health_router(
+            registry,
+            store=active_store,
+            settings=active_settings,
+            plugin_failures=plugin_failures,
+        )
+    )
+    @app.post("/admin/plugins/validate", dependencies=[Depends(require_scope(active_store, "admin"))])
+    def validate_plugins() -> dict[str, object]:
+        """Validate the plugin directory without mutating the running app.
+
+        Applying a changed plugin set still requires a restart because routers,
+        registry and store are wired at create_app() time.
+        """
+        loaded, failures = load_plugins(active_settings.plugin_dir, strict=False)
+        return {
+            "loaded": [plugin.name for plugin in loaded],
+            "failures": [{"directory": failure.directory, "error": failure.error} for failure in failures],
+            "applied": False,
+            "note": "restart required to apply plugin changes",
+        }
+
     app.include_router(
         build_metadata_router(plugins, registry),
         dependencies=[Depends(require_scope(active_store, "query"))],

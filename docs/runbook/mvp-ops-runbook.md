@@ -8,6 +8,7 @@
 | `DATAHUB_CALLBACK_BASE_URL` | http://localhost:8000 | 否 | 回调基础 URL |
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 模式自动填充） | 生产必需 | 回调 API Key |
 | `DATAHUB_DEV_MODE` | 0 | 否 | dev 模式开关；生产保持 0 |
+| `DATAHUB_STRICT_PLUGINS` | 0 | 否 | 1=插件加载失败即拒绝启动；0=隔离坏插件，`/health/ready` 显示 degraded |
 | `DATAHUB_PLUGIN_DIR` | plugins | 否 | 插件目录 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 否 | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | 30 | 否 | 调度器 tick 间隔 |

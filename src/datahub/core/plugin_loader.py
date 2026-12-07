@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,14 @@ _DISPLAY_KEYS = frozenset({"label", "description"})
 
 class PluginLoadError(ValueError):
     """Raised when a plugin directory cannot be loaded."""
+
+
+@dataclass(frozen=True)
+class PluginLoadFailure:
+    """One plugin directory that was skipped or failed validation."""
+
+    directory: str
+    error: str
 
 
 def _reject_unknown(item: dict, allowed: frozenset[str], where: str) -> None:
@@ -93,10 +102,21 @@ def load_plugin(plugin_dir: Path) -> PluginSpec:
     return plugin
 
 
-def load_all_plugins(plugins_dir: Path) -> list[PluginSpec]:
+def load_plugins(
+    plugins_dir: Path,
+    *,
+    strict: bool = False,
+) -> tuple[list[PluginSpec], list[PluginLoadFailure]]:
+    """Load plugin directories with per-plugin isolation.
+
+    With ``strict=False`` (the default at app startup), a bad or duplicate
+    plugin is skipped and reported to the caller/health endpoint. With
+    ``strict=True`` the first error raises ``PluginLoadError``.
+    """
     if not plugins_dir.is_dir():
-        return []
+        return [], []
     plugins: list[PluginSpec] = []
+    failures: list[PluginLoadFailure] = []
     seen: dict[str, Path] = {}
     for item in sorted(plugins_dir.iterdir()):
         if not item.is_dir() or not (item / "plugin.yaml").exists():
@@ -104,13 +124,28 @@ def load_all_plugins(plugins_dir: Path) -> list[PluginSpec]:
         try:
             plugin = load_plugin(item)
         except Exception as exc:
-            raise PluginLoadError(f"failed to load plugin directory {item.name}: {exc}") from exc
+            message = f"failed to load plugin directory {item.name}: {exc}"
+            if strict:
+                raise PluginLoadError(message) from exc
+            logger.error("%s", message)
+            failures.append(PluginLoadFailure(directory=item.name, error=str(exc)))
+            continue
         if plugin.name in seen:
-            raise PluginLoadError(
-                f"duplicate plugin name {plugin.name!r} in {seen[plugin.name].name} and {item.name}"
-            )
+            message = f"duplicate plugin name {plugin.name!r} in {seen[plugin.name].name} and {item.name}"
+            if strict:
+                raise PluginLoadError(message)
+            logger.error("%s", message)
+            failures.append(PluginLoadFailure(directory=item.name, error=message))
+            continue
         seen[plugin.name] = item
         plugins.append(plugin)
+    return plugins, failures
+
+
+def load_all_plugins(plugins_dir: Path) -> list[PluginSpec]:
+    """Strict loader retained for callers that require a complete plugin set."""
+    plugins, failures = load_plugins(plugins_dir, strict=True)
+    assert not failures
     return plugins
 
 

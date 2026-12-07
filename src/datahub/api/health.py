@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from src.datahub.core.plugin_loader import PluginLoadFailure
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore
@@ -13,12 +14,24 @@ from src.datahub.storage.sqlite import DataHubStore
 logger = logging.getLogger(__name__)
 
 
-def build_health_router(registry: SchemaRegistry, *, store: DataHubStore, settings: Settings) -> APIRouter:
+def build_health_router(
+    registry: SchemaRegistry,
+    *,
+    store: DataHubStore,
+    settings: Settings,
+    plugin_failures: list[PluginLoadFailure] | None = None,
+) -> APIRouter:
     router = APIRouter()
+    failures = list(plugin_failures or [])
 
     @router.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "service": "datahub", "schema_version": registry.version}
+        return {
+            "status": "ok",
+            "service": "datahub",
+            "schema_version": registry.version,
+            "plugins_failed": len(failures),
+        }
 
     @router.get("/health/ready")
     def health_ready(request: Request):
@@ -34,11 +47,16 @@ def build_health_router(registry: SchemaRegistry, *, store: DataHubStore, settin
         fanout_status = "running" if fanout_thread is not None and fanout_thread.is_alive() else "unknown"
 
         payload: dict[str, Any] = {
-            "status": "degraded" if db_status == "error" else "ok",
+            "status": "degraded" if db_status == "error" or failures else "ok",
             "db": db_status,
             "tables": len(registry.tables),
             "scheduler_enabled": settings.collection_scheduler_enabled,
             "fanout_scheduler": fanout_status,
+            "plugins_failed": len(failures),
+            "plugin_failures": [
+                {"directory": failure.directory, "error": failure.error}
+                for failure in failures
+            ],
         }
         if settings.dev_mode:
             payload["db_path"] = str(store.db_path)

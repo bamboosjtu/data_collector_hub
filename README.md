@@ -191,6 +191,7 @@ tests/
 | `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调基础 URL |
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 模式自动填充 `dev-ingestion-key`） | 回调 API Key，**生产环境必须显式配置** |
 | `DATAHUB_DEV_MODE` | `0` | dev 模式开关；仅 `1` 时创建公开 dev key 并输出 `db_path` |
+| `DATAHUB_STRICT_PLUGINS` | `0` | `1` 时任一插件加载失败即启动失败；默认跳过坏插件并由 `/health/ready` 报告 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度器 tick 间隔（秒） |
 | `DATAHUB_TIMEZONE` | `Asia/Shanghai` | DataHub 默认业务时区（计划可按 plan.timezone 覆盖） |
@@ -203,6 +204,7 @@ tests/
 - 成功入库后 `ingestion_messages.received_payload_json` 会被清空；失败批次保留原始载荷供 admin 排障（默认 API 不返回）
 - 回调认证为强制模式；downloader-dcp 必须发送 `X-API-Key`（推荐在其全局 sink header 中配置）
 - connector 由 `connector.type` 经 `core/connectors.py` 工厂构建；内置 `downloader_sync`/`external_sync`/`http_json` 均走 `/sync`，插件可注册自定义 factory
+- 插件按目录隔离加载：坏插件默认跳过，`/health/ready` 返回 `degraded` 和失败明细；`POST /admin/plugins/validate` 可校验目录，变更仍需重启生效
 - fanout scheduler 始终运行（当有 connector 时），无独立开关
 - 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次
 - 查询路由只支持等值过滤和 limit/offset 分页，不支持复杂排序/全文检索
