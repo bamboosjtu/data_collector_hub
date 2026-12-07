@@ -41,6 +41,23 @@ class TestPluginIsolation:
         with pytest.raises(PluginLoadError):
             load_plugins(tmp_path, strict=True)
 
+    def test_invalid_connector_base_url_is_rejected(self, tmp_path):
+        path = tmp_path / "bad-url"
+        path.mkdir()
+        (path / "plugin.yaml").write_text(
+            """
+name: bad-url
+version: 1
+display: {label: bad-url}
+connector:
+  type: external_sync
+  base_url: localhost:9000
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(PluginLoadError, match="absolute http"):
+            load_plugins(tmp_path, strict=True)
+
     def test_duplicate_name_is_isolated(self, tmp_path):
         _write_plugin(tmp_path, "first", name="same")
         _write_plugin(tmp_path, "second", name="same")

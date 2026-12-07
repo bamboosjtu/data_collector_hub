@@ -200,6 +200,29 @@ class TestOpsAndQuerySecurity:
         assert resp.status_code == 200
         assert resp.json()["items"] == []
 
+    def test_query_filters_are_explicit_openapi_parameters(self, app_client):
+        _app, client = app_client
+        schema = client.get("/openapi.json").json()
+        params = schema["paths"]["/api/v1/plan/projects"]["get"]["parameters"]
+        names = {item["name"] for item in params}
+        assert {"year", "prjCode", "limit", "offset"} <= names
+        assert "path_filters" not in names
+
+    def test_query_filter_value_is_applied(self, app_client):
+        app, client = app_client
+        with app.state.store.connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO dcp_plan_year_project(year, prjCode, prjName) VALUES ('2026', 'P1', 'Filtered')"
+            )
+        resp = client.get(
+            "/api/v1/plan/projects?year=2026&prjCode=P1",
+            headers=_auth(),
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert body["items"][0]["prjName"] == "Filtered"
+
 
 class TestIngestion:
     def _service(self, tmp_path) -> tuple[DataHubStore, IngestionService]:

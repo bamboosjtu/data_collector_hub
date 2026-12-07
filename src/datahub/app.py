@@ -25,6 +25,7 @@ from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanService
 from src.datahub.core.services.job_service import JobService
+from src.datahub.core.time_utils import datahub_timezone_name
 from src.datahub.core.trigger_runtime import ConnectorClient, poll_downloader_jobs
 from src.datahub.ingestion.service import IngestionService
 from src.datahub.settings import Settings
@@ -182,6 +183,14 @@ def create_app(
             _stop_background(handles)
 
     app = FastAPI(title="DataCollectorHub MVP", version="1.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def add_timezone_header(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-DataHub-Timezone"] = datahub_timezone_name()
+        response.headers["X-DataHub-Time-Format"] = "local-wall-clock"
+        return response
+
     app.state.settings = active_settings
     app.state.plugins = plugins
     app.state.plugin_failures = plugin_failures

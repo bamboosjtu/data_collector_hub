@@ -35,7 +35,7 @@ def main() -> None:
         result = dst.execute("PRAGMA integrity_check").fetchone()
         if not result or result[0] != "ok":
             raise RuntimeError(f"backup integrity_check failed: {result}")
-    except Exception as exc:
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
         print(f"Error: backup failed: {exc}", file=sys.stderr)
         sys.exit(1)
     finally:

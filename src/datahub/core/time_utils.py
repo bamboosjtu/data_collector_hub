@@ -14,6 +14,11 @@ from zoneinfo import ZoneInfo
 DATAHUB_TZ = ZoneInfo(os.getenv("DATAHUB_TIMEZONE", "Asia/Shanghai"))
 
 
+def datahub_timezone_name() -> str:
+    """IANA name used for local wall-clock timestamps in the database."""
+    return DATAHUB_TZ.key
+
+
 def datahub_now() -> datetime:
     """Current datetime in DataHub timezone (Asia/Shanghai)."""
     return datetime.now(DATAHUB_TZ)

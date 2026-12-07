@@ -88,11 +88,11 @@ def check_optional() -> None:
         _ok("DATAHUB_TIMEZONE=(not set, default Asia/Shanghai)")
     else:
         try:
-            from zoneinfo import ZoneInfo
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
             ZoneInfo(timezone)
             _ok(f"DATAHUB_TIMEZONE={timezone}")
-        except Exception:
+        except (ZoneInfoNotFoundError, ValueError):
             _warn(f"DATAHUB_TIMEZONE={timezone} (unknown IANA timezone)")
 
 

@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import yaml
 
@@ -30,7 +31,7 @@ _COMMAND_KEYS = frozenset({
     "max_concurrency", "max_concurrency_limit", "cooldown_seconds",
 })
 _TRIGGER_KEYS = frozenset({"type", "job_type", "handler"})
-_ROUTE_KEYS = frozenset({"path", "table", "path_filters", "query_filters", "default_limit", "max_limit"})
+_ROUTE_KEYS = frozenset({"path", "table", "query_filters", "default_limit", "max_limit"})
 _NORMALIZER_KEYS = frozenset({"source_table", "targets", "handler"})
 _PLAN_KEYS = frozenset({
     "name", "description", "schedule_type", "schedule_time", "timezone", "enabled",
@@ -228,6 +229,13 @@ def _validate_manifest(payload: dict[str, Any]) -> None:
     timeout = connector.get("timeout_seconds", 30)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
         raise ValueError("connector.timeout_seconds must be a positive integer")
+    base_url = connector.get("base_url")
+    if base_url:
+        if not isinstance(base_url, str):
+            raise ValueError("connector.base_url must be a string")
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("connector.base_url must be an absolute http(s) URL")
 
     for item in payload.get("commands") or []:
         item = _require_mapping(item, "command")
@@ -264,10 +272,13 @@ def _validate_manifest(payload: dict[str, Any]) -> None:
             raise ValueError(f"query route path is invalid: {path!r}")
         if not isinstance(item.get("table"), str) or not item["table"]:
             raise ValueError(f"query route {path} requires table")
-        for field in ("path_filters", "query_filters"):
-            mapping = item.get(field) or {}
-            if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
-                raise ValueError(f"query route {path} {field} must map column names to parameter names")
+        mapping = item.get("query_filters") or {}
+        if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
+            raise ValueError(f"query route {path} query_filters must map column names to parameter names")
+        reserved = {"request", "limit", "offset"}
+        for param_name in mapping.values():
+            if not param_name.isidentifier() or param_name in reserved:
+                raise ValueError(f"query route {path} has invalid query parameter name: {param_name!r}")
         default_limit = item.get("default_limit", 200)
         max_limit = item.get("max_limit", 200)
         for label, value in (("default_limit", default_limit), ("max_limit", max_limit)):
@@ -342,7 +353,6 @@ def _parse_query_route(item: dict[str, Any]) -> QueryRouteSpec:
     return QueryRouteSpec(
         path=str(item["path"]),
         table=str(item["table"]),
-        path_filters=dict(item.get("path_filters") or {}),
         query_filters=dict(item.get("query_filters") or {}),
         default_limit=int(item.get("default_limit", 200)),
         max_limit=int(item.get("max_limit", 200)),

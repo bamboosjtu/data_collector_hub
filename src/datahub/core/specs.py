@@ -28,7 +28,6 @@ class NormalizerSpec:
 class QueryRouteSpec:
     path: str
     table: str
-    path_filters: dict[str, str] = field(default_factory=dict)
     query_filters: dict[str, str] = field(default_factory=dict)
     default_limit: int = 200
     max_limit: int = 200

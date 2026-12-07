@@ -1,17 +1,48 @@
 from __future__ import annotations
 
-from fastapi import Header, HTTPException, status
+import ipaddress
+
+from fastapi import Header, HTTPException, Request, status
 
 from src.datahub.storage.sqlite import DataHubStore
 
+_LOCAL_SCOPES = frozenset({"admin", "query"})
+
+
+def is_loopback_request(request: Request) -> bool:
+    """True only for a direct loopback client (127.0.0.0/8, ::1)."""
+    client = request.client
+    if client is None:
+        return False
+    host = (client.host or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def require_local_request(request: Request) -> None:
+    """Restrict a route to the local operator interface."""
+    if not is_loopback_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": "local_only", "message": "this endpoint is available only on loopback"},
+        )
+
 
 def require_scope(store: DataHubStore, scope: str):
-    """Fail-closed API key dependency.
+    """Fail-closed API key dependency with a loopback operator exception.
 
     Missing/invalid key -> 401. Valid key without the required scope -> 403.
+    Loopback clients may use admin/query scopes without a key (local ops UI);
+    ingestion callbacks still require an ingestion key.
     """
 
-    def dependency(x_api_key: str | None = Header(default=None)) -> None:
+    def dependency(request: Request, x_api_key: str | None = Header(default=None)) -> None:
+        if scope in _LOCAL_SCOPES and is_loopback_request(request):
+            return
         token = (x_api_key or "").strip()
         if not token:
             raise HTTPException(

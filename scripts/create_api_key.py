@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def main() -> int:
     store = DataHubStore(db_path, registry)
     try:
         created = store.create_api_key(args.name, scopes, token=args.token)
-    except Exception as exc:
+    except (ValueError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

@@ -15,14 +15,14 @@ from fastapi.responses import HTMLResponse
 from src.datahub.storage.ddl import quote_ident
 from src.datahub.storage.sqlite import DataHubStore
 
-from .auth import require_scope
+from .auth import require_local_request, require_scope
 from .ops_dashboard import DASHBOARD_HTML
 
 
 def build_ops_router(*, store: DataHubStore) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/ops", response_class=HTMLResponse)
+    @router.get("/ops", response_class=HTMLResponse, dependencies=[Depends(require_local_request)])
     def ops_dashboard():
         return DASHBOARD_HTML
 

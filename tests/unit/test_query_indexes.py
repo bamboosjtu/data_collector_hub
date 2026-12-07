@@ -1,19 +1,12 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from src.datahub.core.plugin_loader import build_scope_map, load_all_plugins
-from src.datahub.core.registry import load_registry, load_registry_from_plugins
-from src.datahub.storage.sqlite import DataHubStore
+from src.datahub.core.registry import load_registry
 
 
-def test_query_filter_indexes_are_created(tmp_path):
-    plugins = load_all_plugins(Path("plugins"))
-    registry = load_registry_from_plugins(plugins)
-    store = DataHubStore(tmp_path / "indexes.db", registry, scope_mappings=build_scope_map(plugins))
-    store.init_schema(dev_mode=True)
+def test_query_filter_indexes_are_created(plugin_store_factory):
+    store = plugin_store_factory("indexes.db")
     with store.connect() as conn:
         names = {
             row["name"]

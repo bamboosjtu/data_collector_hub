@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from src.datahub.core.plugin_loader import PluginLoadFailure
 from src.datahub.core.registry import SchemaRegistry
+from src.datahub.core.time_utils import datahub_timezone_name
 from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore
 
@@ -30,6 +31,8 @@ def build_health_router(
             "status": "ok",
             "service": "datahub",
             "schema_version": registry.version,
+            "timezone": datahub_timezone_name(),
+            "time_format": "local-wall-clock",
             "plugins_failed": len(failures),
         }
 

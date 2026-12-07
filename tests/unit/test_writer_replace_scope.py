@@ -2,30 +2,13 @@
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
 from src.datahub.ingestion.validator import validate_payload
-from src.datahub.storage.sqlite import DataHubStore
 from src.datahub.storage.writer import write_table
 
 # ── Helpers ──
 
 def _noop_scope_mappings(table_name: str, scope_values: dict) -> dict:
     return scope_values
-
-
-def _make_store():
-    from src.datahub.core.plugin_loader import load_all_plugins
-    from src.datahub.core.registry import load_registry_from_plugins
-    from src.datahub.settings import Settings
-    d = tempfile.mkdtemp()
-    db_path = str(Path(d) / "test_writer_replace_scope.db")
-    plugins = load_all_plugins(Settings.plugin_dir)
-    registry = load_registry_from_plugins(plugins)
-    s = DataHubStore(db_path, registry)
-    s.init_schema(dev_mode=True)
-    return s
 
 
 def _make_payload(table_name, dataset_key, scope_values, rows,
@@ -51,9 +34,9 @@ def _make_payload(table_name, dataset_key, scope_values, rows,
 
 class TestTowerReplaceScope:
 
-    def test_replace_scope_deletes_old_rows(self):
+    def test_replace_scope_deletes_old_rows(self, plugin_store_factory):
         """New batch with fewer rows should delete stale rows in the same scope."""
-        store = _make_store()
+        store = plugin_store_factory()
 
         # Insert initial data: singleProjectCode=A, id=1 and id=2
         with store.connect() as conn:
@@ -103,9 +86,9 @@ class TestTowerReplaceScope:
 
 class TestTowerEmptySnapshot:
 
-    def test_empty_snapshot_deletes_old_rows(self):
+    def test_empty_snapshot_deletes_old_rows(self, plugin_store_factory):
         """Empty rows=[] for replace_scope should still delete old rows in scope."""
-        store = _make_store()
+        store = plugin_store_factory()
 
         # Insert initial data
         with store.connect() as conn:
@@ -140,9 +123,9 @@ class TestTowerEmptySnapshot:
 
 class TestSubstationReplaceScope:
 
-    def test_replace_scope_replaces_old_data(self):
+    def test_replace_scope_replaces_old_data(self, plugin_store_factory):
         """Substation with replace_scope should replace old data in scope."""
-        store = _make_store()
+        store = plugin_store_factory()
 
         # Insert initial substation
         with store.connect() as conn:
@@ -175,9 +158,9 @@ class TestSubstationReplaceScope:
 
 class TestLineBranchesSectionsReplaceScope:
 
-    def test_line_branches_replace_scope(self):
+    def test_line_branches_replace_scope(self, plugin_store_factory):
         """Line branches with replace_scope should delete stale branches."""
-        store = _make_store()
+        store = plugin_store_factory()
 
         # Insert initial branches for biddingSectionCode=B
         with store.connect() as conn:
@@ -208,9 +191,9 @@ class TestLineBranchesSectionsReplaceScope:
         assert [r[0] for r in b_rows] == ["br1"]
         assert len(c_rows) == 1
 
-    def test_line_sections_replace_scope(self):
+    def test_line_sections_replace_scope(self, plugin_store_factory):
         """Line sections with replace_scope should delete stale sections."""
-        store = _make_store()
+        store = plugin_store_factory()
 
         with store.connect() as conn:
             conn.execute("INSERT INTO dcp_project_line_sections (biddingSectionCode, sectionId, sectionNo) VALUES (?, ?, ?)",

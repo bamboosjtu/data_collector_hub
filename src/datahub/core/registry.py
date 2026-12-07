@@ -197,14 +197,9 @@ def _validate_routes(plugins: list[PluginSpec], registry: SchemaRegistry) -> Non
             seen.add(route.path)
             registry.require_table(route.table)
             table = registry.tables[route.table]
-            for column in list(route.path_filters) + list(route.query_filters):
+            for column in route.query_filters:
                 if column not in table.columns:
                     raise ValueError(f"query route {route.path} references unknown column {route.table}.{column}")
-            for param_name in route.path_filters.values():
-                if "{" + param_name + "}" not in route.path:
-                    raise ValueError(
-                        f"query route {route.path} path_filter {param_name!r} is not a path parameter"
-                    )
 
 
 def _validate_plugins(plugins: list[PluginSpec], registry: SchemaRegistry) -> None:

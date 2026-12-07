@@ -228,21 +228,13 @@ select{height:30px}
 
 <script>
 const API = '';
-const KEY = sessionStorage.getItem('datahub_api_key') || '';
+// /ops is loopback-only; the server allows local admin/query scopes without a key.
 const headers = {'Content-Type': 'application/json'};
-if (KEY) headers['X-API-Key'] = KEY;
 
-if (!KEY) {
-  document.addEventListener('DOMContentLoaded', function() {
-    const key = prompt('Enter API Key (X-API-Key):');
-    if (key) { sessionStorage.setItem('datahub_api_key', key); location.reload(); }
-  });
-} else {
-  document.addEventListener('DOMContentLoaded', function() {
-    const b = document.getElementById('api-key-badge');
-    if (b) b.textContent = KEY.length > 12 ? KEY.substring(0,8)+'...' : KEY;
-  });
-}
+document.addEventListener('DOMContentLoaded', function() {
+  const b = document.getElementById('api-key-badge');
+  if (b) b.textContent = '本机运维';
+});
 
 const RETRYABLE = new Set(['failed','partial','cancelled']);
 let _currentTab = 'commands';
