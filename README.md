@@ -208,6 +208,7 @@ tests/
 - connector 由 `connector.type` 经 `core/connectors.py` 工厂构建；内置 `downloader_sync`/`external_sync`/`http_json` 均走 `/sync`，插件可注册自定义 factory
 - 插件按目录隔离加载：坏插件默认跳过，`/health/ready` 返回 `degraded` 和失败明细；`POST /admin/plugins/validate` 可校验目录，变更仍需重启生效
 - schema 变更必须同时升 `tables.yaml` 的 `version`：启动会校验列类型/NOT NULL 与 version checksum，漂移时拒绝启动并提示迁移
+- fan-out tick 的 item 终态更新在 tick 结束时批量提交；submission/retry 仍即时写入，应用层写队列留作极致并发优化
 - fanout scheduler 始终运行（当有 connector 时），无独立开关
 - 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次
 - 查询路由只支持等值过滤和 limit/offset 分页，不支持复杂排序/全文检索

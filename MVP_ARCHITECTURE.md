@@ -1257,6 +1257,7 @@ MVP 查询 API 只查询本地已入库数据。
 - Callback endpoint: uses `asyncio.to_thread` to avoid blocking the event loop on synchronous DB writes
 - Timezone: default via `DATAHUB_TIMEZONE`（默认 Asia/Shanghai）；定时计划按各自 `timezone` 比较 `next_run_at`
 - Lease-based fan-out run claiming: prevents duplicate scheduler processing; stale submitting items (120s) auto-recover to pending
+- Fan-out tick terminal item updates are buffered and flushed in one transaction per tick; submissions/retries remain immediate
 - Jobs pagination: server-side pagination with limit/offset/status/source/q filters; /ops UI supports full pagination and summary stats
 
 ### 9.2 Known Limitations

@@ -183,6 +183,34 @@ def _advance_fanout_run(
     scheduler_id: str,
     job_service=None,
 ) -> None:
+    """Advance one fanout run, batching terminal item writes per tick."""
+    store.begin_fanout_tick()
+    try:
+        _advance_fanout_run_body(
+            store,
+            trigger_clients,
+            plugins,
+            run,
+            callback_base_url=callback_base_url,
+            callback_headers=callback_headers,
+            scheduler_id=scheduler_id,
+            job_service=job_service,
+        )
+    finally:
+        store.flush_fanout_tick()
+
+
+def _advance_fanout_run_body(
+    store,
+    trigger_clients,
+    plugins,
+    run,
+    *,
+    callback_base_url: str,
+    callback_headers: dict[str, str] | None,
+    scheduler_id: str,
+    job_service=None,
+) -> None:
     if job_service is None:
         job_service = _build_job_service(store, trigger_clients, plugins, callback_base_url, callback_headers)
     parent_job_id = run["parent_job_id"]
@@ -258,6 +286,11 @@ def _advance_fanout_run(
                     item["id"],
                     status="succeeded",
                 )
+
+    # Flush terminal item updates before stats must observe them; open a fresh
+    # batch for any later submit-failure updates in this tick.
+    store.flush_fanout_tick()
+    store.begin_fanout_tick()
 
     # 3. Compute stats and consecutive failures
     stats = store.get_fanout_stats(parent_job_id)

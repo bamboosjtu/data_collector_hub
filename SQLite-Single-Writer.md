@@ -1,6 +1,6 @@
 # SQLite Single-Writer 技术债务分析与解决方案
 
-> **实现状态（2026-12）**：本文是技术债分析，不是当前实现说明。已落地的部分：`ingestion/service.py` 使用 `BEGIN IMMEDIATE`；为 jobs/table_writes 增加索引；schema 缺失列自动迁移；启动校验列类型/NOT NULL 与 version checksum，漂移拒绝启动；`connect()` 使用 WAL + `synchronous=NORMAL`；入库使用 `DATAHUB_INGEST_WORKERS` 限制的专用线程池。尚未落地：应用层写队列、fan-out tick 事务合并；当前 fan-out 仍按 store 方法逐次提交。方案 A/B 仍可作为后续优化输入。
+> **实现状态（2026-12）**：本文是技术债分析，不是当前实现说明。已落地的部分：`ingestion/service.py` 使用 `BEGIN IMMEDIATE`；为 jobs/table_writes 增加索引；schema 缺失列自动迁移；启动校验列类型/NOT NULL 与 version checksum，漂移拒绝启动；`connect()` 使用 WAL + `synchronous=NORMAL`；入库使用 `DATAHUB_INGEST_WORKERS` 限制的专用线程池；fan-out tick 的 item 终态更新按 tick 批量提交（submission/retry 仍即时写入）。尚未落地：应用层写队列；当前极高压并发下仍可能出现排队，作为后续优化。方案 A/B 仍可作为后续优化输入。
 
 ## 一、问题描述
 

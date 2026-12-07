@@ -126,6 +126,10 @@ class FanoutStoreMixin:
             )
 
     def update_fanout_item_terminal(self, item_id: int, *, status: str, child_job_id: str | None = None, error: str | None = None) -> None:
+        batch = getattr(self, "_fanout_write_batch", None)
+        if batch is not None:
+            batch.append((item_id, status, child_job_id, error))
+            return
         with closing(self.connect()) as conn, conn:
             conn.execute(
                 """UPDATE fanout_items

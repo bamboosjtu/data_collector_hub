@@ -30,6 +30,37 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
         self.db_path = Path(db_path)
         self.registry = registry
         self.scope_mappings = scope_mappings or {}
+        self._fanout_write_batch: list[tuple[int, str, str | None, str | None]] | None = None
+
+    def begin_fanout_tick(self) -> None:
+        """Buffer per-item terminal updates for one fan-out tick.
+
+        Submissions/retries still commit immediately; the common success/failure
+        path is flushed in a single transaction by ``flush_fanout_tick``.
+        """
+        if self._fanout_write_batch is not None:
+            raise RuntimeError("nested fanout tick batch is not supported")
+        self._fanout_write_batch = []
+
+    def flush_fanout_tick(self) -> int:
+        """Flush buffered fanout item terminal updates in one transaction."""
+        updates = self._fanout_write_batch
+        self._fanout_write_batch = None
+        if not updates:
+            return 0
+        now = datahub_now_text()
+        with closing(self.connect()) as conn, conn:
+            conn.executemany(
+                """UPDATE fanout_items
+                   SET status = ?, child_job_id = COALESCE(?, child_job_id),
+                       error = COALESCE(?, error), updated_at = ?
+                   WHERE id = ?""",
+                [(status, child_job_id, error, now, item_id)
+                 for item_id, status, child_job_id, error in updates],
+            )
+        return len(updates)
+
+
 
     def connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
