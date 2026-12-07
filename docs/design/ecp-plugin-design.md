@@ -202,6 +202,18 @@ $DATAHUB_ARTIFACT_DIR/
     ab/cd/abcdef...        # sha256 内容寻址（两级前缀避免单目录文件过多）
 ```
 
+当前下载脚本先按栏目分目录（两类数据不混放）：
+
+```text
+data/ecp_attachments/
+  中标采购公告/            # 2018060501171111
+    _ecp_batch.csv
+    *.pdf / *.csv / *.manifest.json
+  中标候选人公示/          # 2018060501171107
+    _ecp_batch.csv
+    *.pdf / *.csv / *.manifest.json
+```
+
 数据库只存元数据：
 
 ```sql
