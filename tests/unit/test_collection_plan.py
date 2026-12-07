@@ -87,7 +87,7 @@ def _wait_for_run(store, run_id, timeout=5.0):
     start = time.monotonic()
     while time.monotonic() - start < timeout:
         run = store.get_scheduled_run(run_id)
-        if run and run["status"] in ("succeeded", "partial", "failed", "skipped"):
+        if run and run["status"] in ("succeeded", "partial", "failed", "cancelled", "skipped"):
             return run
         time.sleep(0.01)
     return store.get_scheduled_run(run_id)
@@ -212,6 +212,43 @@ class TestFailureHandling:
         run = _wait_for_run(store, result.run_id)
         assert run["status"] == "failed"
         assert "wait timeout" in (run["error"] or "")
+
+
+class TestLongStepHeartbeat:
+    def test_wait_calls_heartbeat_each_poll(self):
+        store = MagicMock()
+        store.get_job.return_value = {"status": "running"}
+        svc = CollectionPlanService(store=store, job_service=MagicMock())
+        beats = []
+        status, is_timeout = svc._wait_for_job_terminal(
+            "job_1", timeout=0.03, poll_interval=0.01,
+            heartbeat=lambda: beats.append(1),
+        )
+        assert (status, is_timeout) == ("failed", True)
+        assert len(beats) >= 1
+
+    def test_shutdown_returns_cancelled_and_stops_polling(self):
+        store = MagicMock()
+        store.get_job.return_value = {"status": "running"}
+        svc = CollectionPlanService(store=store, job_service=MagicMock())
+        svc.shutdown()
+        assert svc.shutting_down is True
+        assert svc._wait_for_job_terminal("job_1", timeout=10, poll_interval=0.01) == ("cancelled", False)
+        assert store.get_job.call_count == 0
+
+    def test_cancelled_step_marks_run_cancelled(self, plan_service, store):
+        plan_service.seed_default_plans()
+        plan_service._wait_for_job_terminal = MagicMock(return_value=("cancelled", False))
+        result = plan_service.run_plan_now("test_daily", source="api")
+        run = _wait_for_run(store, result.run_id)
+        assert run["status"] == "cancelled"
+        assert "shutdown" in (run["error"] or "")
+
+    def test_run_plan_now_rejected_after_shutdown(self, plan_service):
+        plan_service.shutdown()
+        with pytest.raises(CollectionPlanError) as exc_info:
+            plan_service.run_plan_now("test_daily", source="api")
+        assert exc_info.value.error_code == "plan_service_stopping"
 
 
 class TestNextRunAndScheduler:

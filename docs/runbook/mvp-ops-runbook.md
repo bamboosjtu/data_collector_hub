@@ -89,6 +89,11 @@ python scripts/mvp_smoke_check.py --api-key <admin-key> --run-plan dcp_initial_f
 - 原因：downloader-dcp 未发送 `X-API-Key`，或 key 没有 `ingestion` scope
 - 处理：配置 downloader-dcp 的全局 sink header 为 `DATAHUB_CALLBACK_API_KEY` 对应 token
 
+### plan run 长时间 running / stale
+
+- 长步骤等待期间 executor 每轮询刷新 `scheduled_runs.updated_at`；若仍被误判 stale，检查 `wait_timeout_seconds` 与进程是否存活。
+- 正常关闭会把在途等待标记为 `cancelled`；若进程被强杀，重启后由 `mark_stale_runs` 收口。
+
 ### SchemaMigrationError / schema type drift
 
 - 原因：`tables.yaml` 改了列类型、NOT NULL 或同 version 改 schema，但未升 version/写迁移。

@@ -11,6 +11,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -45,6 +46,15 @@ class CollectionPlanService:
         self._store = store
         self._job_service = job_service
         self._plans = tuple(plans)
+        self._shutdown_event = threading.Event()
+
+    def shutdown(self) -> None:
+        """Ask in-flight plan waits to stop promptly during app shutdown."""
+        self._shutdown_event.set()
+
+    @property
+    def shutting_down(self) -> bool:
+        return self._shutdown_event.is_set()
 
     # ── Plan CRUD ────────────────────────────────────────────────
 
@@ -108,6 +118,9 @@ class CollectionPlanService:
         Raises:
             CollectionPlanError: If plan not found or already running.
         """
+        if self._shutdown_event.is_set():
+            raise CollectionPlanError("plan_service_stopping", "collection plan service is shutting down")
+
         # Clean up stale runs before overlap check
         self.mark_stale_runs()
 
@@ -220,8 +233,18 @@ class CollectionPlanService:
 
     # ── Helpers ──────────────────────────────────────────────────
 
-    def _wait_for_job_terminal(self, ingestion_job_id: str, timeout: float = 3600, poll_interval: float = 5.0) -> tuple[str, bool]:
+    def _wait_for_job_terminal(
+        self,
+        ingestion_job_id: str,
+        timeout: float = 3600,
+        poll_interval: float = 5.0,
+        heartbeat: Callable[[], None] | None = None,
+    ) -> tuple[str, bool]:
         """Poll until an ingestion_job reaches terminal status.
+
+        Calls ``heartbeat`` on every poll so the scheduled run does not look
+        stale during a long step. Returns ("cancelled", False) when the app is
+        shutting down.
 
         Returns:
             (status, is_timeout): status is the job status string;
@@ -229,10 +252,15 @@ class CollectionPlanService:
         """
         start = time.monotonic()
         while time.monotonic() - start < timeout:
+            if self._shutdown_event.is_set():
+                return "cancelled", False
+            if heartbeat is not None:
+                heartbeat()
             job = self._store.get_job(ingestion_job_id)
             if job and job["status"] in _TERMINAL_STATUSES:
                 return job["status"], False
-            time.sleep(poll_interval)
+            if self._shutdown_event.wait(poll_interval):
+                return "cancelled", False
         return "failed", True
 
     def mark_stale_runs(self, stale_seconds: int = 32400) -> int:

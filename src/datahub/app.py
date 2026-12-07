@@ -152,6 +152,7 @@ def create_app(
         return handles
 
     def _stop_background(handles: list[tuple[threading.Event, threading.Thread]]) -> None:
+        plan_service.shutdown()
         for stop_event, _thread in handles:
             stop_event.set()
         for _stop_event, thread in handles:

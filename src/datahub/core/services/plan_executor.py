@@ -83,6 +83,7 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
                 job_result.ingestion_job_id,
                 timeout=step_timeout,
                 poll_interval=plan_poll_interval,
+                heartbeat=lambda: service._store.update_scheduled_run(run_id, status="running"),
             )
             job_detail = service._store.get_job(job_result.ingestion_job_id)
             step_error = job_detail.get("error") if job_detail else None
@@ -104,6 +105,10 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
                 if step_status == "failed":
                     run_status = "failed"
                     run_error = f"step {command_name} failed"
+                    failed = True
+                elif step_status == "cancelled":
+                    run_status = "cancelled"
+                    run_error = "shutdown requested"
                     failed = True
                 elif step_status == "partial":
                     if run_status == "succeeded":

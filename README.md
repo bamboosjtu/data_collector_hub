@@ -19,7 +19,7 @@ DCP MVP 已封板（2026-06-12），P5 系列加固已完成。当前能力：
 - Jobs 服务端分页：支持 limit/offset/status/source/q 等过滤，/ops UI 完整支持
 - SQLite 稳定性：WAL + busy_timeout，connection-per-operation；启动时按 registry 差异自动新增缺失列
 
-> 2026-12 安全与数据正确性加固：API Key 校验改为 fail-closed；删除默认公开的 dev key 自动注入；移除表名 SQL 注入；查询路由强制 limit 上限；失败入库批次落库；修复部分列 upsert 置 NULL、scope 删除错误、空快照 no-op、长任务 stale 误杀等问题。详见 git 提交记录。
+> 2026-12 安全与数据正确性加固：API Key 校验改为 fail-closed；删除默认公开的 dev key 自动注入；移除表名 SQL 注入；查询路由强制 limit 上限；失败入库批次落库；修复部分列 upsert 置 NULL、scope 删除错误、空快照 no-op、长任务 stale 误杀等问题；plan 长步骤每轮询刷新心跳，关闭时以 cancelled 收口。详见 git 提交记录。
 
 详见 [docs/devlog/dcp-mvp-final-acceptance.md](docs/devlog/dcp-mvp-final-acceptance.md)。
 
