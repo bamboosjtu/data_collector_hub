@@ -9,6 +9,7 @@
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 模式自动填充） | 生产必需 | 回调 API Key |
 | `DATAHUB_DEV_MODE` | 0 | 否 | dev 模式开关；生产保持 0 |
 | `DATAHUB_STRICT_PLUGINS` | 0 | 否 | 1=插件加载失败即拒绝启动；0=隔离坏插件，`/health/ready` 显示 degraded |
+| `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | 30 | 否 | 失败消息原始 payload 保留天数；启动时清理，0=关闭 |
 | `DATAHUB_PLUGIN_DIR` | plugins | 否 | 插件目录 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 否 | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | 30 | 否 | 调度器 tick 间隔 |
@@ -88,6 +89,12 @@ python scripts/mvp_smoke_check.py --api-key <admin-key> --run-plan dcp_initial_f
 
 - 原因：downloader-dcp 未发送 `X-API-Key`，或 key 没有 `ingestion` scope
 - 处理：配置 downloader-dcp 的全局 sink header 为 `DATAHUB_CALLBACK_API_KEY` 对应 token
+
+### 失败消息 payload 清理
+
+- 默认保留 30 天，启动时清理 `ingestion_messages.status='failed'` 的 `received_payload_json`；错误文本/哈希/时间保留。
+- 手动触发：`POST /admin/maintenance/purge-failed-payloads`（admin key）。
+- 设 `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS=0` 关闭自动清理。
 
 ### plan run 长时间 running / stale
 

@@ -13,8 +13,20 @@ class ApiKeyRequest(BaseModel):
     scopes: list[str] = Field(min_length=1)
 
 
-def build_admin_router(store: DataHubStore) -> APIRouter:
+def build_admin_router(
+    store: DataHubStore,
+    *,
+    failed_payload_retention_days: int = 30,
+) -> APIRouter:
     router = APIRouter(dependencies=[Depends(require_scope(store, "admin"))])
+
+    @router.post("/admin/maintenance/purge-failed-payloads")
+    def purge_failed_payloads() -> dict:
+        purged = store.purge_failed_payloads(failed_payload_retention_days)
+        return {
+            "purged": purged,
+            "retention_days": failed_payload_retention_days,
+        }
 
     @router.post("/admin/api-keys", status_code=status.HTTP_201_CREATED)
     def create_key(payload: ApiKeyRequest) -> dict:

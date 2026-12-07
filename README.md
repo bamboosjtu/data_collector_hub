@@ -192,6 +192,7 @@ tests/
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 模式自动填充 `dev-ingestion-key`） | 回调 API Key，**生产环境必须显式配置** |
 | `DATAHUB_DEV_MODE` | `0` | dev 模式开关；仅 `1` 时创建公开 dev key 并输出 `db_path` |
 | `DATAHUB_STRICT_PLUGINS` | `0` | `1` 时任一插件加载失败即启动失败；默认跳过坏插件并由 `/health/ready` 报告 |
+| `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败消息原始 payload 保留天数；0 关闭自动清理 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度器 tick 间隔（秒） |
 | `DATAHUB_TIMEZONE` | `Asia/Shanghai` | DataHub 默认业务时区（计划可按 plan.timezone 覆盖） |

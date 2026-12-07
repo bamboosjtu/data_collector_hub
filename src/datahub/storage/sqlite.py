@@ -5,11 +5,12 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from src.datahub.core.registry import SchemaRegistry
-from src.datahub.core.time_utils import datahub_now_text
+from src.datahub.core.time_utils import datahub_now, datahub_now_text
 
 from .auth_store import AuthStoreMixin
 from .ddl import create_business_table, create_metadata_tables, quote_ident, sqlite_type
@@ -73,6 +74,30 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
             if dev_mode and not conn.execute("SELECT 1 FROM api_keys LIMIT 1").fetchone():
                 self.create_api_key("local-admin", ["admin", "ingestion", "query"], token="dev-admin-key", conn=conn)
                 self.create_api_key("local-ingestion", ["ingestion"], token="dev-ingestion-key", conn=conn)
+
+    def purge_failed_payloads(self, retention_days: int) -> int:
+        """Remove stored raw payloads from failed messages older than the window.
+
+        Audit metadata, error text and hashes are retained; only the potentially
+        large/sensitive ``received_payload_json`` is cleared.
+        """
+        if retention_days < 0:
+            raise ValueError("retention_days must be >= 0")
+        if retention_days == 0:
+            return 0
+        cutoff = (datahub_now() - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+        with closing(self.connect()) as conn, conn:
+            cursor = conn.execute(
+                """
+                UPDATE ingestion_messages
+                SET received_payload_json = NULL, updated_at = ?
+                WHERE status = 'failed'
+                  AND received_payload_json IS NOT NULL
+                  AND COALESCE(received_at, updated_at, created_at) < ?
+                """,
+                (datahub_now_text(), cutoff),
+            )
+            return int(cursor.rowcount or 0)
 
     @staticmethod
     def _migrate_metadata_columns(conn: sqlite3.Connection) -> None:

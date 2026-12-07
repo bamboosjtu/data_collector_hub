@@ -97,6 +97,13 @@ def create_app(
     registry = load_registry_from_plugins(plugins)
     active_store = store or DataHubStore(active_settings.db_path, registry, scope_mappings=build_scope_map(plugins))
     active_store.init_schema(dev_mode=active_settings.dev_mode)
+    purged = active_store.purge_failed_payloads(active_settings.failed_payload_retention_days)
+    if purged:
+        logger.info(
+            "purged raw payloads from %d failed messages older than %d days",
+            purged,
+            active_settings.failed_payload_retention_days,
+        )
     clients = trigger_clients if trigger_clients is not None else build_trigger_clients(plugins)
     normalizer_map = build_normalizer_map(plugins)
     ingestion_service = IngestionService(active_store, normalizer_map=normalizer_map)
@@ -213,7 +220,10 @@ def create_app(
         build_metadata_router(plugins, registry),
         dependencies=[Depends(require_scope(active_store, "query"))],
     )
-    app.include_router(build_admin_router(active_store))
+    app.include_router(build_admin_router(
+        active_store,
+        failed_payload_retention_days=active_settings.failed_payload_retention_days,
+    ))
     app.include_router(build_ops_router(store=active_store))
     app.include_router(build_schedules_router(store=active_store, plan_service=plan_service))
     app.include_router(
