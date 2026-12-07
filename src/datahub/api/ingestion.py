@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from concurrent.futures import Executor
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -85,6 +86,7 @@ def build_ingestion_router(
     trigger_clients: dict[str, ConnectorClient],
     ingestion_service: IngestionService,
     job_service: JobService | None = None,
+    executor: Executor | None = None,
 ) -> APIRouter:
     router = APIRouter()
     _job_service = job_service or JobService(
@@ -120,7 +122,12 @@ def build_ingestion_router(
         except Exception as e:
             logger.error("Pydantic validation failed for table-batches: %s", e)
             raise HTTPException(status_code=422, detail={"error": "validation_failed", "message": str(e)}) from e
-        result = await asyncio.to_thread(ingestion_service.ingest_table_batch, payload.model_dump())
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(
+            executor,
+            ingestion_service.ingest_table_batch,
+            payload.model_dump(),
+        )
         if result["status"] in {"failed", "conflict"}:
             logger.error("ingest_table_batch returned %s: %s", result["status"], result)
             code = status.HTTP_409_CONFLICT if result["status"] == "conflict" else status.HTTP_422_UNPROCESSABLE_ENTITY

@@ -22,6 +22,7 @@ class Settings:
     dev_mode: bool = False
     strict_plugins: bool = False
     failed_payload_retention_days: int = 30
+    ingest_workers: int = 2
     collection_scheduler_enabled: bool = False
     collection_scheduler_tick_seconds: int = 30
 
@@ -50,6 +51,7 @@ class Settings:
             dev_mode=dev_mode,
             strict_plugins=os.getenv("DATAHUB_STRICT_PLUGINS", "0").strip().lower() in ("1", "true", "yes"),
             failed_payload_retention_days=int(os.getenv("DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS", "30")),
+            ingest_workers=max(1, int(os.getenv("DATAHUB_INGEST_WORKERS", "2"))),
             collection_scheduler_enabled=os.getenv("DATAHUB_COLLECTION_SCHEDULER_ENABLED", "").strip().lower() in ("1", "true", "yes"),
             collection_scheduler_tick_seconds=int(os.getenv("DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS", str(cls.collection_scheduler_tick_seconds))),
         )

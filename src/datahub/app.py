@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -107,6 +108,10 @@ def create_app(
     clients = trigger_clients if trigger_clients is not None else build_trigger_clients(plugins)
     normalizer_map = build_normalizer_map(plugins)
     ingestion_service = IngestionService(active_store, normalizer_map=normalizer_map)
+    ingest_executor = ThreadPoolExecutor(
+        max_workers=active_settings.ingest_workers,
+        thread_name_prefix="hub-ingest",
+    )
     callback_headers = {"X-API-Key": active_settings.callback_api_key} if active_settings.callback_api_key else None
     job_service = JobService(
         store=active_store,
@@ -164,6 +169,7 @@ def create_app(
             stop_event.set()
         for _stop_event, thread in handles:
             thread.join(timeout=5.0)
+        ingest_executor.shutdown(wait=False, cancel_futures=False)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -185,6 +191,8 @@ def create_app(
     app.state.connector_metadata = connector_metadata(plugins)
     app.state.job_service = job_service
     app.state.plan_service = plan_service
+    app.state.ingestion_service = ingestion_service
+    app.state.ingestion_executor = ingest_executor
     app.state.background_started = False
 
     @app.exception_handler(RequestValidationError)
@@ -234,6 +242,7 @@ def create_app(
             trigger_clients=clients,
             ingestion_service=ingestion_service,
             job_service=job_service,
+            executor=ingest_executor,
         )
     )
     register_query_routes(app, plugins, active_store)

@@ -10,6 +10,7 @@
 | `DATAHUB_DEV_MODE` | 0 | 否 | dev 模式开关；生产保持 0 |
 | `DATAHUB_STRICT_PLUGINS` | 0 | 否 | 1=插件加载失败即拒绝启动；0=隔离坏插件，`/health/ready` 显示 degraded |
 | `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | 30 | 否 | 失败消息原始 payload 保留天数；启动时清理，0=关闭 |
+| `DATAHUB_INGEST_WORKERS` | 2 | 否 | 入库专用线程池上限 |
 | `DATAHUB_PLUGIN_DIR` | plugins | 否 | 插件目录 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | (空=false) | 否 | 采集调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | 30 | 否 | 调度器 tick 间隔 |

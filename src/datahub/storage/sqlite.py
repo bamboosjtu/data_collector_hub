@@ -36,6 +36,9 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 30000")
+        # WAL + NORMAL avoids an fsync per commit and is durable across app
+        # crashes; only an OS/power loss can lose the latest transactions.
+        conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
     def init_schema(self, *, dev_mode: bool = False) -> None:
