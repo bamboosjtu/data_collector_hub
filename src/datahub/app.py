@@ -18,12 +18,13 @@ from src.datahub.api import (
     register_query_routes,
 )
 from src.datahub.api.auth import require_scope
+from src.datahub.core.connectors import build_trigger_clients, connector_metadata
 from src.datahub.core.fanout_scheduler import start_fanout_scheduler
 from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_all_plugins
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanService
 from src.datahub.core.services.job_service import JobService
-from src.datahub.core.trigger_runtime import ExternalSyncClient, poll_downloader_jobs
+from src.datahub.core.trigger_runtime import ConnectorClient, poll_downloader_jobs
 from src.datahub.ingestion.service import IngestionService
 from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore
@@ -31,7 +32,7 @@ from src.datahub.storage.sqlite import DataHubStore
 logger = logging.getLogger(__name__)
 
 
-def _start_status_poller(store: DataHubStore, trigger_clients: dict[str, ExternalSyncClient], interval: float = 5.0, stale_threshold: int = 1800) -> tuple[threading.Event, threading.Thread]:
+def _start_status_poller(store: DataHubStore, trigger_clients: dict[str, ConnectorClient], interval: float = 5.0, stale_threshold: int = 1800) -> tuple[threading.Event, threading.Thread]:
     """Start a background thread that polls downloader job status."""
     stop_event = threading.Event()
 
@@ -79,14 +80,14 @@ def _start_collection_scheduler(
 def create_app(
     settings: Settings | None = None,
     store: DataHubStore | None = None,
-    trigger_clients: dict[str, ExternalSyncClient] | None = None,
+    trigger_clients: dict[str, ConnectorClient] | None = None,
 ) -> FastAPI:
     active_settings = settings or Settings.from_env()
     plugins = load_all_plugins(active_settings.plugin_dir)
     registry = load_registry_from_plugins(plugins)
     active_store = store or DataHubStore(active_settings.db_path, registry, scope_mappings=build_scope_map(plugins))
     active_store.init_schema(dev_mode=active_settings.dev_mode)
-    clients = trigger_clients or {plugin.name: ExternalSyncClient(plugin.connector) for plugin in plugins if plugin.connector.base_url}
+    clients = trigger_clients if trigger_clients is not None else build_trigger_clients(plugins)
     normalizer_map = build_normalizer_map(plugins)
     ingestion_service = IngestionService(active_store, normalizer_map=normalizer_map)
     callback_headers = {"X-API-Key": active_settings.callback_api_key} if active_settings.callback_api_key else None
@@ -162,6 +163,7 @@ def create_app(
     app.state.registry = registry
     app.state.store = active_store
     app.state.trigger_clients = clients
+    app.state.connector_metadata = connector_metadata(plugins)
     app.state.job_service = job_service
     app.state.plan_service = plan_service
     app.state.background_started = False

@@ -2,11 +2,28 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Protocol
 from urllib import request
 from uuid import uuid4
 
 from .specs import CommandSpec, ConnectorSpec
+
+
+class ConnectorClient(Protocol):
+    """Transport contract used by JobService and the status poller."""
+
+    def sync(
+        self,
+        *,
+        producer_job_id: str,
+        job_type: str,
+        params: dict[str, Any],
+        callback_url: str,
+        callback_headers: dict[str, str] | None = None,
+        debug: bool = False,
+    ) -> dict[str, Any]: ...
+
+    def get_job_status(self, producer_job_id: str) -> dict[str, Any] | None: ...
 
 
 class ExternalSyncClient:
@@ -101,7 +118,7 @@ def _extract_producer_result(dl_status: dict[str, Any]) -> dict[str, Any]:
 
 def poll_downloader_jobs(
     store: Any,
-    trigger_clients: dict[str, ExternalSyncClient],
+    trigger_clients: dict[str, ConnectorClient],
     *,
     max_polls: int = 500,
     stale_threshold_seconds: int = _DEFAULT_STALE_THRESHOLD_SECONDS,

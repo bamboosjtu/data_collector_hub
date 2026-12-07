@@ -14,7 +14,7 @@
 | 多个批次列名不同怎么办？ | **固定 canonical schema + 列映射层**，不要为每批动态加列；映射优先级：人工确认 > 精确别名 > 模糊匹配 > AI 建议 > `unknown_fields` |
 | AI 用在哪？ | 只用于“表头→canonical 列”的映射建议与低置信度复核辅助；不直接用 AI 写库，不把完整附件上传给模型 |
 | 插件形态？ | 第一阶段用 `plugin_handler` 在 DataHub 进程内采集，通过 core 新增的通用 `ingest_batch` 入口入库；connector 抽象完成后可切换为独立 collector |
-| 对 core 的前置要求 | 通用 `connector` adapter、通用 artifact store、plugin handler 的 `ingest_batch` 回调；这三项都不是 ECP 专有逻辑 |
+| 对 core 的前置要求 | 通用 `connector` adapter 已落地（`core/connectors.py` 工厂 + 类型注册）；artifact store、plugin handler 的 `ingest_batch` 回调仍待补；三者都不是 ECP 专有逻辑 |
 
 ---
 
@@ -607,7 +607,7 @@ payload_hash = sha256(canonical tables payload)
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| Phase 0 | core：connector adapter、artifact store、`ingest_batch` context、schema 迁移增强 | DCP 不受影响；ECP 可用 fake adapter |
+| Phase 0 | core：connector adapter（已完成）、artifact store、`ingest_batch` context、schema 迁移增强 | DCP 不受影响；ECP 可用 fake adapter |
 | Phase 1 | ECP client + `searchList` 栏目分页/日期窗口 + notice/HTML 表格 | 能发现并入库指定栏目公告；不重复发现 |
 | Phase 2 | 附件 zip/artifact + `ecp_attachment` + `标题 _日期.pdf` 命名 + 保留策略 | 重复抓取不重复落文件；文件名符合规范；可下载/审计 |
 | Phase 3 | PDF/Office/HTML 表格抽取 + L2 快照 | 文本型 PDF 表格抽取成功率/失败可观测 |

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from src.datahub.core.services.job_service import JobService, JobServiceError
 from src.datahub.core.specs import PluginSpec
-from src.datahub.core.trigger_runtime import ExternalSyncClient
+from src.datahub.core.trigger_runtime import ConnectorClient
 from src.datahub.ingestion.models import TableBatchPayload
 from src.datahub.ingestion.service import IngestionService
 from src.datahub.settings import Settings
@@ -82,7 +82,7 @@ def build_ingestion_router(
     settings: Settings,
     plugins: list[PluginSpec],
     store: DataHubStore,
-    trigger_clients: dict[str, ExternalSyncClient],
+    trigger_clients: dict[str, ConnectorClient],
     ingestion_service: IngestionService,
     job_service: JobService | None = None,
 ) -> APIRouter:

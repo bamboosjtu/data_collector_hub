@@ -136,7 +136,7 @@ src/datahub/
 
 plugins/
   dcp/
-    plugin.yaml           # connector, commands, plans, query routes, transient keywords
+    plugin.yaml           # connector type/base_url, commands, plans, query routes, transient keywords
     tables.yaml           # 12 DCP business table schemas
     normalizers.py        # 6 normalizers (plan_sgcc_year, plan_progress, plan_dept_key_personnel, line_section, substation, daily_meeting)
     fan_out.py            # project/date fan-out handlers
@@ -202,6 +202,7 @@ tests/
 - SQLite 单写者；fan-out 并发受 `max_concurrency` 和 `cooldown_seconds` 共同控制
 - 成功入库后 `ingestion_messages.received_payload_json` 会被清空；失败批次保留原始载荷供 admin 排障（默认 API 不返回）
 - 回调认证为强制模式；downloader-dcp 必须发送 `X-API-Key`（推荐在其全局 sink header 中配置）
+- connector 由 `connector.type` 经 `core/connectors.py` 工厂构建；内置 `downloader_sync`/`external_sync`/`http_json` 均走 `/sync`，插件可注册自定义 factory
 - fanout scheduler 始终运行（当有 connector 时），无独立开关
 - 采集计划默认关闭，需手动启用；同一计划的 run-now 通过 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次
 - 查询路由只支持等值过滤和 limit/offset 分页，不支持复杂排序/全文检索

@@ -23,7 +23,7 @@ from src.datahub.core.services.job_types import (
     strip_internal_params,
 )
 from src.datahub.core.specs import PluginSpec
-from src.datahub.core.trigger_runtime import ExternalSyncClient, new_producer_job_id
+from src.datahub.core.trigger_runtime import ConnectorClient, new_producer_job_id
 from src.datahub.storage.sqlite import DataHubStore
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ class JobService:
         *,
         store: DataHubStore,
         plugins: list[PluginSpec],
-        trigger_clients: dict[str, ExternalSyncClient],
+        trigger_clients: dict[str, ConnectorClient],
         callback_base_url: str = "",
         callback_headers: dict[str, str] | None = None,
     ):
