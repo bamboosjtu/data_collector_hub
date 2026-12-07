@@ -20,6 +20,10 @@ from .writer import public_row
 logger = logging.getLogger(__name__)
 
 
+class SchemaMigrationError(RuntimeError):
+    """Raised when the live SQLite schema is incompatible with the registry."""
+
+
 class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
     def __init__(self, db_path: str | Path, registry: SchemaRegistry, scope_mappings: dict[str, dict[str, str]] | None = None):
         self.db_path = Path(db_path)
@@ -41,9 +45,19 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
             for table in self.registry.tables.values():
                 create_business_table(conn, table)
                 self._migrate_business_table(conn, table)
+                self._validate_business_table_schema(conn, table)
             raw = json.dumps(self.registry.as_dict(), ensure_ascii=False, sort_keys=True)
             checksum = hashlib.sha256(raw.encode("utf-8")).hexdigest()
             version = f"v{self.registry.version}"
+            existing = conn.execute(
+                "SELECT checksum FROM schema_versions WHERE schema_version = ?",
+                (version,),
+            ).fetchone()
+            if existing is not None and existing["checksum"] != checksum:
+                raise SchemaMigrationError(
+                    f"schema {version} checksum changed without a version bump; "
+                    "update tables.yaml version and provide a migration"
+                )
             conn.execute("UPDATE schema_versions SET active = 0 WHERE schema_version != ?", (version,))
             conn.execute(
                 """
@@ -77,9 +91,52 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
         for name, column in table.columns.items():
             if name in existing:
                 continue
+            if not column.nullable:
+                raise SchemaMigrationError(
+                    f"cannot add NOT NULL column {table.table_name}.{name}; "
+                    "write a versioned migration with a default/backfill"
+                )
             sql_type = sqlite_type(column.type)
             conn.execute(f"ALTER TABLE {quote_ident(table.table_name)} ADD COLUMN {quote_ident(name)} {sql_type}")
             logger.info("migrated %s: added column %s (%s)", table.table_name, name, sql_type)
+
+    @staticmethod
+    def _validate_business_table_schema(conn: sqlite3.Connection, table) -> None:
+        rows = conn.execute(f"PRAGMA table_info({quote_ident(table.table_name)})").fetchall()
+        actual = {row["name"]: row for row in rows}
+        expected_names = set(table.columns)
+        extra = sorted(set(actual) - expected_names - {
+            "_ingest_message_id", "_ingest_job_id", "_downloader_job_id",
+            "_collect_run_id", "_ingest_row_index", "_ingest_payload_hash",
+            "_ingest_created_at", "_ingest_updated_at",
+        })
+        if extra:
+            logger.warning(
+                "schema drift %s: columns in DB but not registry: %s",
+                table.table_name,
+                ", ".join(extra),
+            )
+        for name, column in table.columns.items():
+            row = actual.get(name)
+            if row is None:
+                raise SchemaMigrationError(f"{table.table_name}.{name} is missing from the live table")
+            expected_type = sqlite_type(column.type).upper()
+            actual_type = (row["type"] or "").upper()
+            if actual_type != expected_type:
+                raise SchemaMigrationError(
+                    f"{table.table_name}.{name} type drift: registry={expected_type}, db={actual_type or '(empty)'}; "
+                    "write a versioned migration"
+                )
+            if not column.nullable and not row["notnull"]:
+                raise SchemaMigrationError(
+                    f"{table.table_name}.{name} nullability drift: registry=NOT NULL, db=NULL"
+                )
+            if column.nullable and row["notnull"]:
+                logger.warning(
+                    "schema drift %s.%s: DB is NOT NULL but registry allows null",
+                    table.table_name,
+                    name,
+                )
 
     def create_ingestion_job(
         self,

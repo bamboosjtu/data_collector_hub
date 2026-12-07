@@ -89,6 +89,11 @@ python scripts/mvp_smoke_check.py --api-key <admin-key> --run-plan dcp_initial_f
 - 原因：downloader-dcp 未发送 `X-API-Key`，或 key 没有 `ingestion` scope
 - 处理：配置 downloader-dcp 的全局 sink header 为 `DATAHUB_CALLBACK_API_KEY` 对应 token
 
+### SchemaMigrationError / schema type drift
+
+- 原因：`tables.yaml` 改了列类型、NOT NULL 或同 version 改 schema，但未升 version/写迁移。
+- 处理：升 `tables.yaml` 的 `version`，提供显式迁移（新增 NOT NULL 列需默认值/回填）；不要直接改生产 DB 绕过校验。
+
 ### no_connector
 
 - 原因：downloader-dcp 未启动或 connector URL 不正确

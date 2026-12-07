@@ -1,6 +1,6 @@
 # SQLite Single-Writer 技术债务分析与解决方案
 
-> **实现状态（2026-12）**：本文是技术债分析，不是当前实现说明。已落地的部分：`ingestion/service.py` 使用 `BEGIN IMMEDIATE`；为 jobs/table_writes 增加索引；schema 缺失列自动迁移。尚未落地：应用层写队列、`PRAGMA synchronous=NORMAL`、限制 `asyncio.to_thread` 线程池、fan-out tick 事务合并。方案 A/B 仍可作为后续优化输入。
+> **实现状态（2026-12）**：本文是技术债分析，不是当前实现说明。已落地的部分：`ingestion/service.py` 使用 `BEGIN IMMEDIATE`；为 jobs/table_writes 增加索引；schema 缺失列自动迁移；启动校验列类型/NOT NULL 与 version checksum，漂移拒绝启动。尚未落地：应用层写队列、`PRAGMA synchronous=NORMAL`、限制 `asyncio.to_thread` 线程池、fan-out tick 事务合并。方案 A/B 仍可作为后续优化输入。
 
 ## 一、问题描述
 
