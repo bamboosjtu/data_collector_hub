@@ -601,12 +601,13 @@ query_routes:
 5. primary_key
 6. write_mode
 7. scope_column_names
+8. indexes（可选，查询过滤列的索引；单列或复合列）
 ```
 
 示例：
 
 ```yaml
-version: 6
+version: 7
 
 tables:
   dcp_plan_year_project:
@@ -615,6 +616,7 @@ tables:
     write_mode: upsert
     scope_column_names: [year]
     primary_key: [year, prjCode]
+    indexes: [[prjCode]]
     columns:
       year: {type: string, nullable: false}
       prjCode: {type: string, nullable: false}

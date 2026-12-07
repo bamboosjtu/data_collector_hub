@@ -146,6 +146,15 @@ def _parse_table(table_name: str, item: dict[str, Any]) -> TableSpec:
         name: ColumnSpec(name=name, type=str(spec.get("type") or "string"), nullable=bool(spec.get("nullable", True)))
         for name, spec in (item.get("columns") or {}).items()
     }
+    indexes: list[tuple[str, ...]] = []
+    for raw_index in item.get("indexes") or []:
+        if isinstance(raw_index, str):
+            columns_in_index = (raw_index,)
+        elif isinstance(raw_index, list) and raw_index:
+            columns_in_index = tuple(str(name) for name in raw_index)
+        else:
+            raise ValueError(f"{table_name}.indexes entries must be column names or non-empty lists")
+        indexes.append(columns_in_index)
     return TableSpec(
         table_name=table_name,
         dataset_key=str(item["dataset_key"]),
@@ -154,6 +163,7 @@ def _parse_table(table_name: str, item: dict[str, Any]) -> TableSpec:
         primary_key=tuple(item.get("primary_key") or ()),
         scope_column_names=tuple(item.get("scope_column_names") or ()),
         columns=columns,
+        indexes=tuple(indexes),
     )
 
 
@@ -166,6 +176,12 @@ def _validate_table(table: TableSpec) -> None:
     for name in table.primary_key + table.scope_column_names:
         if name not in table.columns:
             raise ValueError(f"{table.table_name} references unknown column: {name}")
+    for index_columns in table.indexes:
+        if not index_columns:
+            raise ValueError(f"{table.table_name} has an empty index")
+        for name in index_columns:
+            if name not in table.columns:
+                raise ValueError(f"{table.table_name} index references unknown column: {name}")
     if table.write_mode == "upsert" and not table.primary_key:
         raise ValueError(f"{table.table_name} upsert requires primary_key")
     if table.write_mode == "replace_scope" and not table.scope_column_names and not table.primary_key:

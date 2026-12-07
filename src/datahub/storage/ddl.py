@@ -218,10 +218,20 @@ def create_business_table(conn: sqlite3.Connection, table: TableSpec) -> None:
     conn.execute(
         f"CREATE TABLE IF NOT EXISTS {quote_ident(table.table_name)} ({', '.join(column_sql + constraints)})"
     )
+    indexed = []
     for name in table.scope_column_names:
+        indexed.append((name,))
+    indexed.extend(table.indexes)
+    seen: set[tuple[str, ...]] = set()
+    for columns_in_index in indexed:
+        if columns_in_index in seen:
+            continue
+        seen.add(columns_in_index)
+        suffix = "_".join(columns_in_index)
         conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {quote_ident(f'idx_{table.table_name}_{name}')} "
-            f"ON {quote_ident(table.table_name)}({quote_ident(name)})"
+            f"CREATE INDEX IF NOT EXISTS {quote_ident(f'idx_{table.table_name}_{suffix}')} "
+            f"ON {quote_ident(table.table_name)}("
+            f"{', '.join(quote_ident(name) for name in columns_in_index)})"
         )
 
 

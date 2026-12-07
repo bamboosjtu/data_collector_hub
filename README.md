@@ -137,7 +137,7 @@ src/datahub/
 plugins/
   dcp/
     plugin.yaml           # connector type/base_url, commands, plans, query routes, transient keywords
-    tables.yaml           # 12 DCP business table schemas
+    tables.yaml           # 12 DCP business table schemas（含 query 索引声明）
     normalizers.py        # 6 normalizers (plan_sgcc_year, plan_progress, plan_dept_key_personnel, line_section, substation, daily_meeting)
     fan_out.py            # project/date fan-out handlers
 

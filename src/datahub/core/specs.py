@@ -94,3 +94,4 @@ class TableSpec:
     primary_key: tuple[str, ...]
     scope_column_names: tuple[str, ...]
     columns: dict[str, ColumnSpec]
+    indexes: tuple[tuple[str, ...], ...] = ()

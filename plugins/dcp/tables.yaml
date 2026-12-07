@@ -1,4 +1,4 @@
-version: 6
+version: 7
 
 tables:
   # ============================================================
@@ -14,6 +14,7 @@ tables:
     write_mode: upsert
     scope_column_names: [year]
     primary_key: [year, prjCode]
+    indexes: [[prjCode]]
     columns:
       year: {type: string, nullable: false}
       adjustCause: {type: string, nullable: true}
@@ -109,6 +110,7 @@ tables:
     write_mode: upsert
     scope_column_names: [year]
     primary_key: [year, singleProjectCode]
+    indexes: [[prjCode], [singleProjectCode]]
     columns:
       year: {type: string, nullable: false}
       azksTime: {type: string, nullable: true}
@@ -195,6 +197,7 @@ tables:
     write_mode: replace_scope
     scope_column_names: []
     primary_key: [prjCode]
+    indexes: [[provinceCode]]
     columns:
       prjCode: {type: string, nullable: false}
       actualDuration: {type: integer, nullable: true}
@@ -236,6 +239,7 @@ tables:
     write_mode: replace_scope
     scope_column_names: []
     primary_key: [singleProjectCode]
+    indexes: [[prjCode]]
     columns:
       singleProjectCode: {type: string, nullable: false}
       actualDuration: {type: integer, nullable: true}
@@ -280,6 +284,7 @@ tables:
     write_mode: replace_scope
     scope_column_names: []
     primary_key: [biddingSectionCode]
+    indexes: [[prjCode]]
     columns:
       biddingSectionCode: {type: string, nullable: false}
       actualDuration: {type: integer, nullable: true}
@@ -332,6 +337,7 @@ tables:
     write_mode: replace_scope
     scope_column_names: []
     primary_key: [originalIdCard, positionCode]
+    indexes: [[positionCode], [unitName]]
     columns:
       originalIdCard: {type: string, nullable: false}
       positionCode: {type: string, nullable: false}
@@ -521,6 +527,7 @@ tables:
     write_mode: replace_scope
     scope_column_names: [biddingSectionCode]
     primary_key: [biddingSectionCode, sectionId]
+    indexes: [[branchId]]
     columns:
       biddingSectionCode: {type: string, nullable: false}
       branchId: {type: string, nullable: true}
@@ -552,6 +559,7 @@ tables:
     write_mode: upsert
     scope_column_names: []
     primary_key: [date, id]
+    indexes: [[date, provinceCode], [biddingSectionCode], [singleProjectCode], [prjName], [leaderName], [buildUnitCode], [voltageLevel], [currentConstructionStatus], [workSiteName]]
     columns:
       date: {type: string, nullable: false}
       id: {type: string, nullable: false}
@@ -603,6 +611,7 @@ tables:
     write_mode: upsert
     scope_column_names: []
     primary_key: [date, id]
+    indexes: [[date, provinceCode], [biddingSectionCode], [singleProjectCode], [prjName], [leaderName], [buildUnitCode], [voltageLevel], [currentConstructionStatus], [workSiteName]]
     columns:
       date: {type: string, nullable: false}
       id: {type: string, nullable: false}

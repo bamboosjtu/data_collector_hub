@@ -31,7 +31,7 @@ print([r[1] for r in conn.execute("pragma table_info(ingestion_messages)") if r[
 PY
 ```
 
-数据库升级：启动时会按 `tables.yaml` 自动 `ALTER TABLE ADD COLUMN` 缺失列；这是受支持的迁移路径，不再是 No-Go 条件。
+数据库升级：启动时会按 `tables.yaml` 自动 `ALTER TABLE ADD COLUMN` 缺失的可空列，并创建 `indexes` 声明的索引；类型/NOT NULL/checksum 漂移会拒绝启动。新增 NOT NULL 列必须写显式迁移，不再是 No-Go 条件。
 
 ## 3. 安全验收
 
