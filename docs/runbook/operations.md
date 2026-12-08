@@ -12,6 +12,7 @@
 | `DATAHUB_STRICT_PLUGINS` | `0` | 1=坏插件 fail-fast；0=隔离并报告 |
 | `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败 payload 保留天数；0=关闭 |
 | `DATAHUB_INGEST_WORKERS` | `2` | 入库线程池上限 |
+| `DATAHUB_INGEST_MAX_PENDING` | `100` | 入库在途/排队上限，满时 429 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | 空=false | 计划调度开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度 tick |
 | `DATAHUB_TIMEZONE` | `Asia/Shanghai` | 业务时区 |
@@ -43,9 +44,10 @@ curl http://localhost:8000/health/ready
 http://127.0.0.1:8000/ops
 ```
 
-- `/ops` 只接受 loopback 请求，不需要 API key。
-- 本机 admin/query API 同样免 key；远端仍强制 `X-API-Key`。
+- `/ops` 只接受 loopback 请求，不需要 API key；页面会获得 HttpOnly 本机 cookie。
+- 只有 loopback + 本机 cookie 的 admin/query 请求免 key；远端/无 cookie 仍强制 `X-API-Key`。
 - ingestion 回调始终需要 `ingestion` scope，不走本机免认证。
+- `run.py` 默认监听 `127.0.0.1`；对外部署需显式 `--api-host`。
 - 不要把 `/ops` 暴露到公网或不可信反向代理；反向代理会把远端请求变成 loopback 源地址。
 
 ## 4. API Key

@@ -91,7 +91,7 @@ uv run python -m src.datahub.cli trigger refresh_annual_plans_current
 uv run python -m src.datahub.cli jobs
 ```
 
-本机运维界面：<http://127.0.0.1:8000/ops>。`/ops` 仅接受 loopback 请求，不需要 API key；本机 admin/query API 同样免 key，远端仍强制认证。
+本机运维界面：<http://127.0.0.1:8000/ops>。`/ops` 仅接受 loopback 请求，不需要 API key；打开页面会获得 HttpOnly 本机 cookie，携带该 cookie 的 loopback admin/query 请求免 key，远端/无 cookie 仍强制认证。`run.py` 默认只监听 `127.0.0.1`。
 
 ### 5. 测试
 
@@ -111,9 +111,9 @@ uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 认证规则：
 
 - `GET /`、`GET /health`、`GET /health/ready` 公开。
-- `GET /ops` 仅 loopback。
-- loopback 客户端的 admin/query API 免 key；远端必须 `X-API-Key`。
-- ingestion API 始终需要 `ingestion` scope，不享受 loopback 免认证。
+- `GET /ops` 仅 loopback；成功后下发 HttpOnly 本机 cookie。
+- 仅“loopback + 本机 cookie”的 admin/query API 免 key；远端/无 cookie 必须 `X-API-Key`。
+- ingestion API 始终需要 `ingestion` scope，不享受本机免认证。
 - 缺失/无效 key → 401；scope 不足 → 403。
 
 主要端点：
@@ -136,6 +136,7 @@ uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 | `GET /admin/schedules/plans` | admin | 计划列表 |
 | `PUT /admin/schedules/plans/{name}/enabled` | admin | 启停计划 |
 | `POST /admin/schedules/plans/{name}/run` | admin | 手动触发计划 |
+| `POST /admin/schedules/runs/{id}/resume` | admin | 从失败/中断 run 续跑，跳过已完成步骤 |
 | `GET /admin/schedules/runs` | admin | 计划 run 列表 |
 | `POST /admin/plugins/validate` | admin | 校验插件目录；变更需重启生效 |
 | `POST /admin/maintenance/purge-failed-payloads` | admin | 清理过期失败 payload |
@@ -191,8 +192,17 @@ tables:
       prjName: {type: string, nullable: true}
 ```
 
-- 表 schema 变更必须升 `version`；启动校验列类型/NOT NULL/checksum，漂移拒绝启动。
-- 缺失可空列自动 `ALTER TABLE ADD COLUMN`；新增 NOT NULL 列必须显式迁移。
+- 每个插件独立记录 `plugin_schema_versions`（version/checksum）；新增低版本插件不会因全局 max 版本失败。
+- 启动校验列类型/NOT NULL、primary key/unique、append 唯一索引、indexes；漂移拒绝启动。
+- 缺失可空列自动 `ALTER TABLE ADD COLUMN`；新增 NOT NULL 列、PK/write_mode 变更必须显式迁移。
+
+TableBatch 的 `replace_scope` 快照支持：
+
+```json
+{"snapshot_complete": true, "snapshot_id": "...", "part_index": 1, "part_count": 3}
+```
+
+空 `replace_scope` 必须显式 `snapshot_complete=true` 或提供完整最后分片；不完整分片拒绝覆盖。
 - `query_filters` 列建议声明 `indexes`。
 - 插件目录隔离加载；坏插件默认跳过并在 `/health/ready` 报告；`DATAHUB_STRICT_PLUGINS=1` 恢复 fail-fast。
 - 插件变更不支持热应用，必须重启。
@@ -209,6 +219,7 @@ tables:
 | `DATAHUB_STRICT_PLUGINS` | `0` | 1=坏插件 fail-fast |
 | `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败 payload 保留天数；0 关闭 |
 | `DATAHUB_INGEST_WORKERS` | `2` | 入库线程池上限 |
+| `DATAHUB_INGEST_MAX_PENDING` | `100` | 入库在途/排队上限；满时返回 HTTP 429 |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | 空=false | 计划调度器开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度 tick |
 | `DATAHUB_TIMEZONE` | `Asia/Shanghai` | 业务时区 |

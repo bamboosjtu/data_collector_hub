@@ -166,22 +166,26 @@ tables:
 - `write_mode`: `upsert` / `replace_scope` / `append`。
 - `scope_column_names` 用于 replace_scope 和自动 scope 索引。
 - `indexes` 为查询过滤列建单列/复合索引。
-- schema version 变更必须升版本；启动校验列类型、NOT NULL、checksum。
-- 新增可空列自动迁移；新增 NOT NULL 列必须显式迁移。
+- 每个插件在 `plugin_schema_versions` 独立记录 version/checksum；全局 registry 不再用 max 插件版本做门禁。
+- 启动校验列类型、NOT NULL、primary key/unique、append 唯一索引、indexes；漂移拒绝启动。
+- 新增可空列自动迁移；新增 NOT NULL 列、PK/write_mode 变更必须显式迁移。
+- `replace_scope` 空快照必须 `snapshot_complete=true` 或完整最后分片；不完整分片拒绝覆盖。
 
 ## 5. 存储
 
 - 每个操作独立 SQLite 连接，WAL + `busy_timeout=30s` + `synchronous=NORMAL`。
 - 业务表采用 response-aligned 列，附加入库元数据列（`_ingest_*`）。
 - 元数据表：`ingestion_jobs`、`ingestion_messages`、`table_writes`、`schema_versions`、`api_keys`、`fanout_runs`、`fanout_items`、`scheduled_plans`、`scheduled_runs`、`scheduled_run_steps`。
-- 单写者模型；fan-out tick 终态批量提交，入库使用有界线程池（`DATAHUB_INGEST_WORKERS`）。
+- 单写者模型；fan-out tick 终态批量提交，入库使用有界线程池（`DATAHUB_INGEST_WORKERS`）和准入上限（`DATAHUB_INGEST_MAX_PENDING`，满时 429）。
+- 计划 run 可 `POST /admin/schedules/runs/{id}/resume` 从断点续跑；已完成步骤跳过。
 
 ## 6. 安全
 
 - API key 存 hash；scope：`admin`、`ingestion`、`query`。
 - 远端请求 fail-closed：缺失/无效 401，scope 不足 403。
-- **loopback 例外**：本机 admin/query 请求免 key；ingestion 仍需 key。
-- `/ops` 仅 loopback；不要通过反向代理暴露。
+- **本机 ops 例外**：`/ops` 仅 loopback，成功后下发 HttpOnly 本机 cookie；只有 loopback + cookie 的 admin/query 免 key；ingestion 始终需要 key。
+- `run.py` 默认监听 `127.0.0.1`；对外部署需显式指定主机并依赖 key。
+- 不要把 `/ops` 通过反向代理暴露；代理会把远端请求变成 loopback 源地址。
 - dev key 仅在 `DATAHUB_DEV_MODE=1` 创建。
 - 生产必须显式设置 `DATAHUB_CALLBACK_API_KEY`。
 
