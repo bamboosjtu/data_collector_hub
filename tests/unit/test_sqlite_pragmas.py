@@ -13,6 +13,7 @@ def test_connection_uses_normal_synchronous(tmp_path):
     store.init_schema()
     with store.connect() as conn:
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
 

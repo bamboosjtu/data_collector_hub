@@ -37,6 +37,15 @@ _GENERIC_TRANSIENT_KEYWORDS = (
 _MAX_TRANSIENT_RETRIES = 2
 
 
+def _transient_keywords_for_run(plugins, run) -> tuple[str, ...]:
+    """Use only the owning plugin's declared transient keywords."""
+    plugin_id = run.get("plugin_id")
+    for plugin in plugins:
+        if plugin.name == plugin_id:
+            return tuple(plugin.transient_error_keywords)
+    return ()
+
+
 def _is_transient_child_failure(child_job: dict[str, Any], extra_keywords: tuple[str, ...] = ()) -> bool:
     """Check if a failed child job matches a generic or plugin-declared transient error."""
     texts: list[str] = []
@@ -214,11 +223,7 @@ def _advance_fanout_run_body(
     if job_service is None:
         job_service = _build_job_service(store, trigger_clients, plugins, callback_base_url, callback_headers)
     parent_job_id = run["parent_job_id"]
-    transient_keywords = tuple(
-        keyword
-        for plugin in plugins
-        for keyword in plugin.transient_error_keywords
-    )
+    transient_keywords = _transient_keywords_for_run(plugins, run)
 
     # Claim lease
     if not store.claim_fanout_run(parent_job_id, scheduler_id, lease_seconds=30):
