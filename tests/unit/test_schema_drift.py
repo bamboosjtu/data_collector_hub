@@ -54,3 +54,35 @@ def test_not_null_column_cannot_be_added_implicitly(tmp_path):
     changed = _table(extra={"required": ColumnSpec("required", "string", False)})
     with pytest.raises(SchemaMigrationError, match="NOT NULL column"):
         DataHubStore(path, _registry(2, changed)).init_schema()
+
+
+def test_primary_key_change_requires_migration(tmp_path):
+    path = tmp_path / "pk.db"
+    DataHubStore(path, _registry(1, _table())).init_schema()
+    changed = TableSpec(
+        table_name="t",
+        dataset_key="ds",
+        description="",
+        write_mode="upsert",
+        primary_key=("value",),
+        scope_column_names=(),
+        columns=_table().columns,
+    )
+    with pytest.raises(SchemaMigrationError, match="unique index"):
+        DataHubStore(path, _registry(2, changed)).init_schema()
+
+
+def test_write_mode_change_to_append_requires_migration(tmp_path):
+    path = tmp_path / "append.db"
+    DataHubStore(path, _registry(1, _table())).init_schema()
+    changed = TableSpec(
+        table_name="t",
+        dataset_key="ds",
+        description="",
+        write_mode="append",
+        primary_key=("id",),
+        scope_column_names=(),
+        columns=_table().columns,
+    )
+    with pytest.raises(SchemaMigrationError, match="unique index"):
+        DataHubStore(path, _registry(2, changed)).init_schema()

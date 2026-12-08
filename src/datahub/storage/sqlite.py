@@ -199,7 +199,12 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
             logger.info("migrated %s: added column %s (%s)", table.table_name, name, sql_type)
 
     @staticmethod
-    def _validate_business_table_schema(conn: sqlite3.Connection, table) -> None:
+    def _index_columns(conn: sqlite3.Connection, index_name: str) -> tuple[str, ...]:
+        rows = conn.execute(f"PRAGMA index_info({quote_ident(index_name)})").fetchall()
+        return tuple(row["name"] for row in rows)
+
+    @classmethod
+    def _validate_business_table_schema(cls, conn: sqlite3.Connection, table) -> None:
         rows = conn.execute(f"PRAGMA table_info({quote_ident(table.table_name)})").fetchall()
         actual = {row["name"]: row for row in rows}
         expected_names = set(table.columns)
@@ -235,6 +240,33 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                     table.table_name,
                     name,
                 )
+
+        indexes = {
+            row["name"]: row
+            for row in conn.execute(f"PRAGMA index_list({quote_ident(table.table_name)})").fetchall()
+        }
+        indexed_columns = {name: cls._index_columns(conn, name) for name in indexes}
+
+        def require_columns(expected: tuple[str, ...], *, unique: bool) -> None:
+            for index_name, columns_in_index in indexed_columns.items():
+                if columns_in_index != expected:
+                    continue
+                if unique and not indexes[index_name]["unique"]:
+                    continue
+                return
+            kind = "unique index" if unique else "index"
+            raise SchemaMigrationError(
+                f"{table.table_name} missing expected {kind} on {expected}; write a versioned migration"
+            )
+
+        if table.primary_key:
+            require_columns(tuple(table.primary_key), unique=True)
+        if table.write_mode == "append":
+            require_columns(("_ingest_message_id", "_ingest_row_index"), unique=True)
+        for columns_in_index in table.scope_column_names:
+            require_columns((columns_in_index,), unique=False)
+        for columns_in_index in table.indexes:
+            require_columns(tuple(columns_in_index), unique=False)
 
     def create_ingestion_job(
         self,
