@@ -81,6 +81,32 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                 create_business_table(conn, table)
                 self._migrate_business_table(conn, table)
                 self._validate_business_table_schema(conn, table)
+            for plugin_id, plugin_schema in self.registry.plugin_schemas.items():
+                existing_plugin = conn.execute(
+                    "SELECT schema_version, checksum FROM plugin_schema_versions WHERE plugin_id = ?",
+                    (plugin_id,),
+                ).fetchone()
+                if existing_plugin is not None and existing_plugin["checksum"] != plugin_schema["checksum"]:
+                    raise SchemaMigrationError(
+                        f"plugin {plugin_id!r} schema checksum changed without a version bump; "
+                        "update that plugin's tables.yaml version and provide a migration"
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO plugin_schema_versions(plugin_id, schema_version, checksum, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(plugin_id) DO UPDATE SET
+                      schema_version = excluded.schema_version,
+                      checksum = excluded.checksum,
+                      updated_at = excluded.updated_at
+                    """,
+                    (
+                        plugin_id,
+                        int(plugin_schema["version"]),
+                        str(plugin_schema["checksum"]),
+                        datahub_now_text(),
+                    ),
+                )
             raw = json.dumps(self.registry.as_dict(), ensure_ascii=False, sort_keys=True)
             checksum = hashlib.sha256(raw.encode("utf-8")).hexdigest()
             version = f"v{self.registry.version}"
@@ -88,7 +114,13 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                 "SELECT checksum FROM schema_versions WHERE schema_version = ?",
                 (version,),
             ).fetchone()
-            if existing is not None and existing["checksum"] != checksum:
+            # Plugin registries are gated per plugin above; the global row is
+            # retained for diagnostics/backward compatibility.
+            if (
+                not self.registry.plugin_schemas
+                and existing is not None
+                and existing["checksum"] != checksum
+            ):
                 raise SchemaMigrationError(
                     f"schema {version} checksum changed without a version bump; "
                     "update tables.yaml version and provide a migration"

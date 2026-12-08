@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -18,12 +20,14 @@ class SchemaRegistry:
         datasets: set[str],
         raw: dict[str, Any],
         table_owners: dict[str, str] | None = None,
+        plugin_schemas: dict[str, dict[str, Any]] | None = None,
     ):
         self.version = version
         self.tables = tables
         self.datasets = datasets
         self.raw = raw
         self.table_owners = table_owners or {}
+        self.plugin_schemas = plugin_schemas or {}
 
     def require_table(self, table_name: str) -> TableSpec:
         try:
@@ -118,10 +122,22 @@ def _registry_from_table_payloads(payloads: list[tuple[PluginSpec | None, dict[s
     all_tables: dict[str, TableSpec] = {}
     raw_tables: dict[str, Any] = {}
     table_owners: dict[str, str] = {}
+    plugin_schemas: dict[str, dict[str, Any]] = {}
     datasets: set[str] = set()
     version = 1
     for plugin, payload in payloads:
-        version = max(version, int(payload.get("version") or 1))
+        plugin_version = int(payload.get("version") or 1)
+        version = max(version, plugin_version)
+        if plugin is not None:
+            plugin_raw = {"version": plugin_version, "tables": payload.get("tables") or {}}
+            plugin_checksum = hashlib.sha256(
+                json.dumps(plugin_raw, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+            ).hexdigest()
+            plugin_schemas[plugin.name] = {
+                "version": plugin_version,
+                "checksum": plugin_checksum,
+                "tables": tuple(sorted((payload.get("tables") or {}).keys())),
+            }
         for table_name, item in (payload.get("tables") or {}).items():
             if table_name in all_tables:
                 raise ValueError(f"duplicate table: {table_name}")
@@ -138,6 +154,7 @@ def _registry_from_table_payloads(payloads: list[tuple[PluginSpec | None, dict[s
         datasets=datasets,
         raw={"version": version, "tables": raw_tables},
         table_owners=table_owners,
+        plugin_schemas=plugin_schemas,
     )
 
 

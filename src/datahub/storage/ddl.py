@@ -91,6 +91,12 @@ def create_metadata_tables(conn: sqlite3.Connection) -> None:
           active INTEGER DEFAULT 0,
           created_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS plugin_schema_versions (
+          plugin_id TEXT PRIMARY KEY,
+          schema_version INTEGER NOT NULL,
+          checksum TEXT NOT NULL,
+          updated_at TEXT
+        );
         CREATE TABLE IF NOT EXISTS api_keys (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           key_id TEXT NOT NULL UNIQUE,
