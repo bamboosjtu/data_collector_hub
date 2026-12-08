@@ -7,6 +7,7 @@ from fastapi import Header, HTTPException, Request, status
 from src.datahub.storage.sqlite import DataHubStore
 
 _LOCAL_SCOPES = frozenset({"admin", "query"})
+LOCAL_OPS_COOKIE = "datahub_local_ops"
 
 
 def is_loopback_request(request: Request) -> bool:
@@ -36,12 +37,17 @@ def require_scope(store: DataHubStore, scope: str):
     """Fail-closed API key dependency with a loopback operator exception.
 
     Missing/invalid key -> 401. Valid key without the required scope -> 403.
-    Loopback clients may use admin/query scopes without a key (local ops UI);
-    ingestion callbacks still require an ingestion key.
+    The local ops page gets an HttpOnly loopback cookie; only requests carrying
+    that cookie may use admin/query without a key. Ingestion callbacks still
+    require an ingestion key.
     """
 
     def dependency(request: Request, x_api_key: str | None = Header(default=None)) -> None:
-        if scope in _LOCAL_SCOPES and is_loopback_request(request):
+        if (
+            scope in _LOCAL_SCOPES
+            and is_loopback_request(request)
+            and request.cookies.get(LOCAL_OPS_COOKIE) == "1"
+        ):
             return
         token = (x_api_key or "").strip()
         if not token:

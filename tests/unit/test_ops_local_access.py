@@ -25,15 +25,19 @@ def test_ops_page_is_loopback_only(tmp_path):
     app = _app(tmp_path)
     assert TestClient(app).get("/ops").status_code == 403
     local = TestClient(app, client=("127.0.0.1", 50000))
-    assert local.get("/ops").status_code == 200
-    assert "本机运维" in local.get("/ops").text
+    response = local.get("/ops")
+    assert response.status_code == 200
+    assert "本机运维" in response.text
+    assert response.cookies.get("datahub_local_ops") == "1"
 
 
-def test_local_admin_scope_does_not_require_key(tmp_path):
+def test_local_admin_scope_requires_ops_cookie(tmp_path):
     app = _app(tmp_path)
     remote = TestClient(app)
     assert remote.get("/admin/api-keys").status_code == 401
     local = TestClient(app, client=("127.0.0.1", 50000))
+    assert local.get("/admin/api-keys").status_code == 401
+    assert local.get("/ops").status_code == 200
     response = local.get("/admin/api-keys")
     assert response.status_code == 200
 

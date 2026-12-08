@@ -7,13 +7,12 @@ import sys
 import time
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="启动 DataHub API 服务。")
-    parser.add_argument("--api-host", default="0.0.0.0", help="API 监听地址。")
+    parser.add_argument("--api-host", default="127.0.0.1", help="API 监听地址（默认仅本机）。")
     parser.add_argument("--api-port", default="8000", help="API 监听端口。")
     return parser.parse_args()
 

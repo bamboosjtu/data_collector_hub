@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse
 from src.datahub.storage.ddl import quote_ident
 from src.datahub.storage.sqlite import DataHubStore
 
-from .auth import require_local_request, require_scope
+from .auth import LOCAL_OPS_COOKIE, require_local_request, require_scope
 from .ops_dashboard import DASHBOARD_HTML
 
 
@@ -24,7 +24,15 @@ def build_ops_router(*, store: DataHubStore) -> APIRouter:
 
     @router.get("/ops", response_class=HTMLResponse, dependencies=[Depends(require_local_request)])
     def ops_dashboard():
-        return DASHBOARD_HTML
+        response = HTMLResponse(DASHBOARD_HTML)
+        response.set_cookie(
+            LOCAL_OPS_COOKIE,
+            "1",
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
 
     @router.get("/api/v1/ops/table-stats", dependencies=[Depends(require_scope(store, "admin"))])
     def table_stats(table: str) -> dict[str, Any]:
