@@ -140,6 +140,21 @@ class TestJobAttempts:
         assert len(response.json()["items"]) == 2
 
 
+class TestSuccessArtifact:
+    def test_success_payload_can_be_archived(self, tmp_path):
+        store, _svc = TestIngestion()._service(tmp_path)
+        artifact_dir = tmp_path / "artifacts"
+        svc = IngestionService(store, artifact_dir=str(artifact_dir))
+        result = svc.ingest_table_batch(_batch("m_artifact", "k_artifact", [{
+            "singleProjectCode": "SP1", "id": "T1",
+        }]))
+        assert result["status"] == "accepted"
+        files = list((artifact_dir / "ingestion").rglob("*.json"))
+        assert len(files) == 1
+        assert "m_artifact" in files[0].read_text(encoding="utf-8")
+        assert store.get_message("m_artifact")["received_payload_json"] is None
+
+
 class TestRawPayloadDTO:
     def test_failed_message_payload_is_opt_in(self, app_client):
         _app, client = app_client

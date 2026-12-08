@@ -13,6 +13,7 @@
 | `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败 payload 保留天数；0=关闭 |
 | `DATAHUB_INGEST_WORKERS` | `2` | 入库线程池上限 |
 | `DATAHUB_INGEST_MAX_PENDING` | `100` | 入库在途/排队上限，满时 429 |
+| `DATAHUB_ARTIFACT_DIR` | 未设置 | 成功 payload 内容寻址归档目录；设置后写入 `ingestion/<sha>/` |
 | `DATAHUB_COLLECTION_SCHEDULER_ENABLED` | 空=false | 计划调度开关 |
 | `DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS` | `30` | 调度 tick |
 | `DATAHUB_TIMEZONE` | `Asia/Shanghai` | 业务时区 |

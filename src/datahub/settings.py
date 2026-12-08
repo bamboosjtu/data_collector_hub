@@ -24,6 +24,7 @@ class Settings:
     failed_payload_retention_days: int = 30
     ingest_workers: int = 2
     ingest_max_pending: int = 100
+    artifact_dir: Path | None = None
     collection_scheduler_enabled: bool = False
     collection_scheduler_tick_seconds: int = 30
 
@@ -54,6 +55,7 @@ class Settings:
             failed_payload_retention_days=int(os.getenv("DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS", "30")),
             ingest_workers=max(1, int(os.getenv("DATAHUB_INGEST_WORKERS", "2"))),
             ingest_max_pending=max(1, int(os.getenv("DATAHUB_INGEST_MAX_PENDING", "100"))),
+            artifact_dir=Path(value) if (value := os.getenv("DATAHUB_ARTIFACT_DIR", "").strip()) else None,
             collection_scheduler_enabled=os.getenv("DATAHUB_COLLECTION_SCHEDULER_ENABLED", "").strip().lower() in ("1", "true", "yes"),
             collection_scheduler_tick_seconds=int(os.getenv("DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS", str(cls.collection_scheduler_tick_seconds))),
         )

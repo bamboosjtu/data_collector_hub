@@ -177,6 +177,7 @@ tables:
 - 业务表采用 response-aligned 列，附加入库元数据列（`_ingest_*`）。
 - 元数据表：`ingestion_jobs`、`ingestion_messages`、`table_writes`、`schema_versions`、`api_keys`、`fanout_runs`、`fanout_items`、`scheduled_plans`、`scheduled_runs`、`scheduled_run_steps`。
 - 单写者模型；fan-out tick 终态批量提交，入库使用有界线程池（`DATAHUB_INGEST_WORKERS`）和准入上限（`DATAHUB_INGEST_MAX_PENDING`，满时 429）。
+- 设置 `DATAHUB_ARTIFACT_DIR` 时，成功批次按内容 hash 在文件系统归档原始 payload；业务表本身仍不存原始 JSON。
 - 计划 run 可 `POST /admin/schedules/runs/{id}/resume` 从断点续跑；已完成步骤跳过。
 
 ## 6. 安全

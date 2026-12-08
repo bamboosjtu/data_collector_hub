@@ -19,9 +19,16 @@ logger = logging.getLogger(__name__)
 
 
 class IngestionService:
-    def __init__(self, store: DataHubStore, normalizer_map: dict[str, tuple[NormalizerSpec, PluginSpec]] | None = None):
+    def __init__(
+        self,
+        store: DataHubStore,
+        normalizer_map: dict[str, tuple[NormalizerSpec, PluginSpec]] | None = None,
+        *,
+        artifact_dir: str | None = None,
+    ):
         self.store = store
         self.normalizer_map = normalizer_map or {}
+        self.artifact_dir = artifact_dir
         self._handler_cache: dict[str, Any] = {}
 
     def ingest_table_batch(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -104,6 +111,7 @@ class IngestionService:
                             datahub_now_text(),
                         ),
                     )
+                self._archive_success_payload(payload)
                 now_text = datahub_now_text()
                 conn.execute(
                     """
@@ -168,6 +176,29 @@ class IngestionService:
             logger.info("normalizer %s expanded %s -> %d output tables (%d input rows)",
                         normalizer.handler, table_name, len(expanded), len(rows))
         return result
+
+    def _archive_success_payload(self, payload: dict[str, Any]) -> None:
+        if not self.artifact_dir:
+            return
+        import os
+        import tempfile
+        from pathlib import Path
+
+        raw = self._json(payload).encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        root = Path(self.artifact_dir) / "ingestion" / digest[:2]
+        root.mkdir(parents=True, exist_ok=True)
+        target = root / f"{digest}.json"
+        if target.exists():
+            return
+        fd, temp_name = tempfile.mkstemp(dir=root, prefix=".tmp-", suffix=".json")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+            os.replace(temp_name, target)
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
 
     def _get_handler(self, plugin: PluginSpec, normalizer: NormalizerSpec) -> Any:
         cache_key = f"{plugin.name}:{normalizer.handler}"

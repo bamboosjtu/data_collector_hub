@@ -107,7 +107,11 @@ def create_app(
         )
     clients = trigger_clients if trigger_clients is not None else build_trigger_clients(plugins)
     normalizer_map = build_normalizer_map(plugins)
-    ingestion_service = IngestionService(active_store, normalizer_map=normalizer_map)
+    ingestion_service = IngestionService(
+        active_store,
+        normalizer_map=normalizer_map,
+        artifact_dir=str(active_settings.artifact_dir) if active_settings.artifact_dir else None,
+    )
     ingest_executor = ThreadPoolExecutor(
         max_workers=active_settings.ingest_workers,
         thread_name_prefix="hub-ingest",
