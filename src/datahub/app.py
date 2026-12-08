@@ -112,6 +112,7 @@ def create_app(
         max_workers=active_settings.ingest_workers,
         thread_name_prefix="hub-ingest",
     )
+    ingest_admission = threading.BoundedSemaphore(active_settings.ingest_max_pending)
     callback_headers = {"X-API-Key": active_settings.callback_api_key} if active_settings.callback_api_key else None
     job_service = JobService(
         store=active_store,
@@ -201,6 +202,7 @@ def create_app(
     app.state.plan_service = plan_service
     app.state.ingestion_service = ingestion_service
     app.state.ingestion_executor = ingest_executor
+    app.state.ingestion_admission = ingest_admission
     app.state.background_started = False
 
     @app.exception_handler(RequestValidationError)
@@ -261,6 +263,7 @@ def create_app(
             ingestion_service=ingestion_service,
             job_service=job_service,
             executor=ingest_executor,
+            admission=ingest_admission,
         )
     )
     register_query_routes(app, plugins, active_store)

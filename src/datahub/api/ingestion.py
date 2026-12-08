@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from concurrent.futures import Executor
 from typing import Any, Literal
 
@@ -87,6 +88,7 @@ def build_ingestion_router(
     ingestion_service: IngestionService,
     job_service: JobService | None = None,
     executor: Executor | None = None,
+    admission: threading.BoundedSemaphore | None = None,
 ) -> APIRouter:
     router = APIRouter()
     _job_service = job_service or JobService(
@@ -123,11 +125,26 @@ def build_ingestion_router(
             logger.error("Pydantic validation failed for table-batches: %s", e)
             raise HTTPException(status_code=422, detail={"error": "validation_failed", "message": str(e)}) from e
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
-            executor,
-            ingestion_service.ingest_table_batch,
-            payload.model_dump(),
-        )
+        acquired = False
+        if admission is not None:
+            acquired = admission.acquire(blocking=False)
+            if not acquired:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={
+                        "error": "ingest_backpressure",
+                        "message": "ingestion queue is full; retry later",
+                    },
+                )
+        try:
+            result = await loop.run_in_executor(
+                executor,
+                ingestion_service.ingest_table_batch,
+                payload.model_dump(),
+            )
+        finally:
+            if acquired:
+                admission.release()
         if result["status"] in {"failed", "conflict"}:
             logger.error("ingest_table_batch returned %s: %s", result["status"], result)
             code = status.HTTP_409_CONFLICT if result["status"] == "conflict" else status.HTTP_422_UNPROCESSABLE_ENTITY
