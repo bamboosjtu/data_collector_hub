@@ -195,6 +195,30 @@ class CollectionPlanService:
         logger.info("plan %s run %s started (source=%s)", plan_name, run_id, source)
         return StartPlanRunResult(run_id=run_id, status="running")
 
+    def resume_run(self, run_id: str, source: str = "api") -> StartPlanRunResult:
+        """Resume a failed/cancelled run, skipping already-completed steps."""
+        if self._shutdown_event.is_set():
+            raise CollectionPlanError("plan_service_stopping", "collection plan service is shutting down")
+        run = self._store.get_scheduled_run(run_id)
+        if not run:
+            raise CollectionPlanError("run_not_found", f"run {run_id} not found")
+        if run["status"] == "running":
+            raise CollectionPlanError("run_already_running", f"run {run_id} is already running")
+        steps = self._store.get_scheduled_run_steps(run_id)
+        if not steps:
+            raise CollectionPlanError("run_empty", f"run {run_id} has no steps")
+        self._store.update_scheduled_run(run_id, status="running", error="")
+        thread = threading.Thread(
+            target=self._execute_run,
+            args=(run_id, run["plan_name"], source),
+            daemon=True,
+            name=f"hub-plan-resume-{run_id[:16]}",
+        )
+        with self._threads_lock:
+            self._run_threads.add(thread)
+        thread.start()
+        return StartPlanRunResult(run_id=run_id, status="running")
+
     def _execute_run(self, run_id: str, plan_name: str, source: str) -> None:
         try:
             execute_plan_run(self, run_id, plan_name, source)

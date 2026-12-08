@@ -250,6 +250,20 @@ class TestLongStepHeartbeat:
             plan_service.run_plan_now("test_daily", source="api")
         assert exc_info.value.error_code == "plan_service_stopping"
 
+    def test_resume_skips_completed_steps(self, plan_service, store, mock_job_service):
+        plan_service.seed_default_plans()
+        result = plan_service.run_plan_now("test_daily", source="api")
+        _wait_for_run(store, result.run_id)
+        steps = store.get_scheduled_run_steps(result.run_id)
+        store.update_scheduled_run(result.run_id, status="failed", error="crashed")
+        store.update_scheduled_run_step(steps[1]["id"], status="pending")
+        mock_job_service.submit_command.reset_mock()
+        plan_service.resume_run(result.run_id, source="api")
+        resumed = _wait_for_run(store, result.run_id)
+        assert resumed["status"] == "succeeded"
+        assert mock_job_service.submit_command.call_count == 1
+        assert store.get_scheduled_run_steps(result.run_id)[0]["status"] == "succeeded"
+
     def test_finished_run_thread_is_removed(self, plan_service, store):
         plan_service.seed_default_plans()
         result = plan_service.run_plan_now("test_daily", source="api")

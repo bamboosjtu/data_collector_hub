@@ -66,6 +66,17 @@ def build_schedules_router(
         runs = plan_service.list_runs(plan_name, limit)
         return {"items": runs}
 
+    @router.post("/admin/schedules/runs/{run_id}/resume", status_code=202, dependencies=[Depends(require_scope(store, "admin"))])
+    def resume_run(run_id: str) -> dict[str, Any]:
+        try:
+            result = plan_service.resume_run(run_id, source="api")
+        except CollectionPlanError as exc:
+            status_code = 404 if exc.error_code == "run_not_found" else 409
+            if exc.error_code == "run_empty":
+                status_code = 422
+            raise HTTPException(status_code=status_code, detail={"error": exc.error_code, "message": exc.message}) from exc
+        return {"run_id": result.run_id, "status": result.status}
+
     @router.get("/admin/schedules/runs/{run_id}", dependencies=[Depends(require_scope(store, "admin"))])
     def get_run(run_id: str) -> dict[str, Any]:
         run = plan_service.get_run(run_id)

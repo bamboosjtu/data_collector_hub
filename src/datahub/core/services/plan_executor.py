@@ -42,6 +42,10 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
         params = json.loads(step_row["params_json"] or "{}")
         wait_for_terminal = bool(step_row["wait_for_terminal"])
 
+        # A resumed run must not execute already-completed steps again.
+        if step_row["status"] in ("succeeded", "skipped"):
+            continue
+
         # If a previous step failed, mark remaining as skipped
         if failed:
             service._store.update_scheduled_run_step(
