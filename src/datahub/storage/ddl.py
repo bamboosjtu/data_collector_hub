@@ -43,6 +43,20 @@ def create_metadata_tables(conn: sqlite3.Connection) -> None:
           created_at TEXT,
           updated_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS job_attempts (
+          attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ingestion_job_id TEXT NOT NULL,
+          attempt_no INTEGER NOT NULL,
+          downloader_job_id TEXT,
+          source TEXT,
+          status TEXT,
+          error TEXT,
+          started_at TEXT,
+          finished_at TEXT,
+          created_at TEXT,
+          updated_at TEXT,
+          UNIQUE(ingestion_job_id, attempt_no)
+        );
         CREATE TABLE IF NOT EXISTS ingestion_messages (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           message_id TEXT NOT NULL UNIQUE,

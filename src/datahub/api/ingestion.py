@@ -222,6 +222,13 @@ def build_ingestion_router(
         children = [_job_dto(row) for row in store.list_child_jobs(parent_job_id)]
         return {"parent_job_id": parent_job_id, "total": len(children), "items": children}
 
+    @router.get("/ingestion/v1/jobs/{ingestion_job_id}/attempts", dependencies=[Depends(require_scope(store, "admin"))])
+    def list_job_attempts(ingestion_job_id: str) -> dict[str, Any]:
+        return {
+            "ingestion_job_id": ingestion_job_id,
+            "items": store.list_job_attempts(ingestion_job_id),
+        }
+
     @router.get("/ingestion/v1/fanout-runs", dependencies=[Depends(require_scope(store, "admin"))])
     def list_fanout_runs(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
         return {"items": store.list_fanout_runs(limit)}

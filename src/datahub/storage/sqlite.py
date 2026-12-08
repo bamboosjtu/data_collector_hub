@@ -282,13 +282,20 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
         retry_of_job_id: str | None = None,
         source: str = "api",
     ) -> None:
+        now_text = datahub_now_text()
         with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO ingestion_jobs(ingestion_job_id, parent_job_id, retry_of_job_id, plugin_id, trigger_key, downloader_job_id, dataset_key, params_json, source, status, started_at, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'triggering', ?, ?, ?)
                 """,
-                (ingestion_job_id, parent_job_id, retry_of_job_id, plugin_id, job_type, producer_job_id, dataset_key, self._json(params), source, datahub_now_text(), datahub_now_text(), datahub_now_text()),
+                (ingestion_job_id, parent_job_id, retry_of_job_id, plugin_id, job_type, producer_job_id, dataset_key, self._json(params), source, now_text, now_text, now_text),
+            )
+            conn.execute(
+                """INSERT INTO job_attempts(ingestion_job_id, attempt_no, downloader_job_id, source,
+                   status, started_at, created_at, updated_at)
+                   VALUES (?, 1, ?, ?, 'triggering', ?, ?, ?)""",
+                (ingestion_job_id, producer_job_id, source, now_text, now_text, now_text),
             )
 
     def mark_job(
@@ -335,7 +342,24 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                 """,
                 tuple(set_params + where_params),
             )
-            return cursor.rowcount > 0
+            updated = cursor.rowcount > 0
+            if updated:
+                finished = datahub_now_text() if status in ("succeeded", "partial", "failed", "cancelled") else None
+                conn.execute(
+                    """UPDATE job_attempts
+                       SET status = ?, error = COALESCE(?, error),
+                           finished_at = COALESCE(?, finished_at), updated_at = ?
+                       WHERE ingestion_job_id = ?
+                         AND attempt_no = (SELECT MAX(attempt_no) FROM job_attempts WHERE ingestion_job_id = ?)""",
+                    (status, error, finished, datahub_now_text(), ingestion_job_id, ingestion_job_id),
+                )
+            return updated
+
+    def list_job_attempts(self, ingestion_job_id: str) -> list[dict[str, Any]]:
+        return self._get_rows(
+            "SELECT * FROM job_attempts WHERE ingestion_job_id = ? ORDER BY attempt_no",
+            (ingestion_job_id,),
+        )
 
     def get_job(self, ingestion_job_id: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,))

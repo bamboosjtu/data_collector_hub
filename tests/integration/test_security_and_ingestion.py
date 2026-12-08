@@ -111,6 +111,35 @@ class TestJobProducerStatusDTO:
         assert "producer_status_json" in with_status
 
 
+class TestJobAttempts:
+    def test_attempt_history_survives_retry(self, app_client):
+        _app, client = app_client
+        store = _app.state.store
+        store.create_ingestion_job(
+            ingestion_job_id="job_attempt",
+            producer_job_id="dl_attempt_1",
+            job_type="test",
+            params={},
+            plugin_id="dcp",
+        )
+        assert len(store.list_job_attempts("job_attempt")) == 1
+        store.mark_job("job_attempt", status="failed", error="boom")
+        assert store.reopen_job_for_retry(
+            "job_attempt",
+            new_downloader_job_id="dl_attempt_2",
+            params_json="{}",
+        )
+        attempts = store.list_job_attempts("job_attempt")
+        assert [row["attempt_no"] for row in attempts] == [1, 2]
+        assert attempts[0]["status"] == "failed"
+        store.mark_job("job_attempt", status="succeeded")
+        assert store.list_job_attempts("job_attempt")[-1]["status"] == "succeeded"
+
+        response = client.get("/ingestion/v1/jobs/job_attempt/attempts", headers=_auth())
+        assert response.status_code == 200
+        assert len(response.json()["items"]) == 2
+
+
 class TestRawPayloadDTO:
     def test_failed_message_payload_is_opt_in(self, app_client):
         _app, client = app_client
