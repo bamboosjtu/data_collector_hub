@@ -200,6 +200,17 @@ class TestMvpCheckEnv:
         assert result.returncode == 0
         assert "WARN" in result.stdout
 
+    def test_dev_mode_missing_key_warns_without_data_dir(self, tmp_path):
+        env = os.environ.copy()
+        env.pop("DATAHUB_CALLBACK_API_KEY", None)
+        env["DATAHUB_DEV_MODE"] = "1"
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "mvp_check_env.py")],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=str(tmp_path),
+        )
+        assert result.returncode == 0
+        assert "WARN" in result.stdout
+
 
 # ---------------------------------------------------------------------------
 # 4. mvp_smoke_check.py - SQLite table check

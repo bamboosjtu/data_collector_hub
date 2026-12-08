@@ -34,11 +34,13 @@ def check_required() -> bool:
     if parent:
         if os.path.isdir(parent):
             _ok(f"DATAHUB_DB_PATH={db_path} (parent directory exists)")
-        elif os.path.isdir(os.path.dirname(parent)):
-            _ok(f"DATAHUB_DB_PATH={db_path} (parent directory creatable)")
         else:
-            _fail(f"DATAHUB_DB_PATH={db_path} (parent directory does not exist and cannot be created)")
-            all_ok = False
+            ancestor = os.path.dirname(parent) or "."
+            if os.path.isdir(ancestor):
+                _ok(f"DATAHUB_DB_PATH={db_path} (parent directory creatable)")
+            else:
+                _fail(f"DATAHUB_DB_PATH={db_path} (parent directory does not exist and cannot be created)")
+                all_ok = False
     else:
         _ok(f"DATAHUB_DB_PATH={db_path} (current directory)")
 
