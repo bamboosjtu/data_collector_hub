@@ -250,6 +250,15 @@ class TestLongStepHeartbeat:
             plan_service.run_plan_now("test_daily", source="api")
         assert exc_info.value.error_code == "plan_service_stopping"
 
+    def test_finished_run_thread_is_removed(self, plan_service, store):
+        plan_service.seed_default_plans()
+        result = plan_service.run_plan_now("test_daily", source="api")
+        _wait_for_run(store, result.run_id)
+        deadline = time.monotonic() + 2
+        while plan_service._run_threads and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert plan_service._run_threads == set()
+
 
 class TestNextRunAndScheduler:
     def test_compute_next_daily_run(self, plan_service, store):

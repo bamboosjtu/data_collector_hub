@@ -47,10 +47,26 @@ class CollectionPlanService:
         self._job_service = job_service
         self._plans = tuple(plans)
         self._shutdown_event = threading.Event()
+        self._threads_lock = threading.Lock()
+        self._run_threads: set[threading.Thread] = set()
 
-    def shutdown(self) -> None:
-        """Ask in-flight plan waits to stop promptly during app shutdown."""
+    def shutdown(self, wait_timeout: float = 5.0) -> None:
+        """Stop plan waits and wait briefly for tracked run threads."""
         self._shutdown_event.set()
+        deadline = time.monotonic() + wait_timeout
+        while time.monotonic() < deadline:
+            with self._threads_lock:
+                threads = list(self._run_threads)
+            if not threads:
+                return
+            remaining = max(0.0, deadline - time.monotonic())
+            for thread in threads:
+                thread.join(timeout=remaining)
+                if time.monotonic() >= deadline:
+                    break
+            if not any(thread.is_alive() for thread in threads):
+                return
+            time.sleep(0.05)
 
     @property
     def shutting_down(self) -> bool:
@@ -172,13 +188,19 @@ class CollectionPlanService:
             daemon=True,
             name=f"hub-plan-run-{run_id[:20]}",
         )
+        with self._threads_lock:
+            self._run_threads.add(thread)
         thread.start()
 
         logger.info("plan %s run %s started (source=%s)", plan_name, run_id, source)
         return StartPlanRunResult(run_id=run_id, status="running")
 
     def _execute_run(self, run_id: str, plan_name: str, source: str) -> None:
-        execute_plan_run(self, run_id, plan_name, source)
+        try:
+            execute_plan_run(self, run_id, plan_name, source)
+        finally:
+            with self._threads_lock:
+                self._run_threads.discard(threading.current_thread())
 
     def _compute_next_daily_run(self, plan: dict[str, Any]) -> str:
         """Compute the next daily run time for a plan.
