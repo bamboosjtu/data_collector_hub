@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Protocol
 from urllib import request
 from uuid import uuid4
@@ -122,6 +123,7 @@ def poll_downloader_jobs(
     *,
     max_polls: int = 500,
     stale_threshold_seconds: int = _DEFAULT_STALE_THRESHOLD_SECONDS,
+    poll_workers: int = 4,
 ) -> dict[str, int]:
     """Poll downloader for non-terminal downloader_sync jobs and sync status.
 
@@ -147,17 +149,24 @@ def poll_downloader_jobs(
             (max_polls,),
         ).fetchall()
 
-    for row in rows:
-        job_id = row["ingestion_job_id"]
-        dl_job_id = row["downloader_job_id"]
+    def fetch(row):
         plugin_id = row["plugin_id"]
-        current_status = row["status"]
-
         client = trigger_clients.get(plugin_id) if plugin_id else None
         if client is None:
-            continue
+            return row, None
+        return row, client.get_job_status(row["downloader_job_id"])
 
-        dl_status = client.get_job_status(dl_job_id)
+    if rows:
+        with ThreadPoolExecutor(max_workers=max(1, min(poll_workers, len(rows)))) as pool:
+            polled_rows = list(pool.map(fetch, rows))
+    else:
+        polled_rows = []
+
+    for row, dl_status in polled_rows:
+        job_id = row["ingestion_job_id"]
+        dl_job_id = row["downloader_job_id"]
+        current_status = row["status"]
+
         if dl_status is None:
             continue
 
