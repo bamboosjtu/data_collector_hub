@@ -67,6 +67,15 @@ class IngestionService:
                 self._upsert_writing_message(conn, payload, retry=(mode == "retry"), content_hash=content_hash)
                 total_rows = 0
                 ingestion_job_id = self.store.job_id_for_producer(conn, payload["downloader_job_id"])
+                plugin_id = self.store.plugin_id_for_producer(conn, payload["downloader_job_id"])
+                if plugin_id:
+                    for table, _scope_values, _rows in validated:
+                        owner = self.store.registry.table_owners.get(table.table_name)
+                        if owner is not None and owner != plugin_id:
+                            raise ValueError(
+                                f"table_owner_mismatch: plugin {plugin_id!r} cannot write "
+                                f"{table.table_name!r} owned by {owner!r}"
+                            )
                 for table, scope_values, rows in validated:
                     stats = write_table(conn, table, rows, scope_values, payload, ingestion_job_id)
                     total_rows += stats["row_count"]

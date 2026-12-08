@@ -366,6 +366,22 @@ class TestIngestion:
         assert result["error_code"] == "upstream_error"
         assert store.query_table("dcp_plan_project_progress", {})[0]["prjCode"] == "P1"
 
+    def test_producer_cannot_write_another_plugins_table(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        store.create_ingestion_job(
+            ingestion_job_id="job_other",
+            producer_job_id="dl_test",
+            job_type="other_cmd",
+            params={},
+            plugin_id="other",
+        )
+        result = svc.ingest_table_batch(_batch("m_owner", "k_owner", [{
+            "singleProjectCode": "SP1", "id": "T1",
+        }]))
+        assert result["status"] == "failed"
+        assert result["error_code"] == "table_owner_mismatch"
+        assert store.query_table("dcp_project_tower", {}) == []
+
     def test_terminal_job_is_not_reopened_by_late_batch(self, tmp_path):
         store, svc = self._service(tmp_path)
         store.create_ingestion_job(

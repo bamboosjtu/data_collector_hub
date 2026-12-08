@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from src.datahub.app import create_app
 from src.datahub.core.plugin_loader import PluginLoadError, load_plugins
+from src.datahub.core.plugin_validation import prepare_plugins
 from src.datahub.settings import Settings
 
 
@@ -40,6 +41,41 @@ class TestPluginIsolation:
         _write_plugin(tmp_path, "bad", name="bad", version=0)
         with pytest.raises(PluginLoadError):
             load_plugins(tmp_path, strict=True)
+
+    def test_bad_tables_yaml_is_isolated(self, tmp_path):
+        _write_plugin(tmp_path, "good", name="good")
+        bad = tmp_path / "bad-tables"
+        bad.mkdir()
+        (bad / "plugin.yaml").write_text(
+            """
+name: bad-tables
+version: 1
+display: {label: bad-tables}
+connector: {type: external_sync}
+""",
+            encoding="utf-8",
+        )
+        (bad / "tables.yaml").write_text(
+            """
+version: 1
+tables:
+  bad:
+    dataset_key: ds
+    description: ""
+    write_mode: upsert
+    primary_key: [id]
+    scope_column_names: []
+    indexes: [[missing]]
+    columns:
+      id: {type: string, nullable: false}
+""",
+            encoding="utf-8",
+        )
+        loaded, failures, registry = prepare_plugins(tmp_path)
+        assert [plugin.name for plugin in loaded] == ["good"]
+        assert len(failures) == 1
+        assert "index references unknown column" in failures[0].error
+        assert "bad" not in registry.tables
 
     def test_invalid_connector_base_url_is_rejected(self, tmp_path):
         path = tmp_path / "bad-url"

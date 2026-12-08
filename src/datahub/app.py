@@ -21,8 +21,8 @@ from src.datahub.api import (
 from src.datahub.api.auth import require_scope
 from src.datahub.core.connectors import build_trigger_clients, connector_metadata
 from src.datahub.core.fanout_scheduler import start_fanout_scheduler
-from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_plugins
-from src.datahub.core.registry import load_registry_from_plugins
+from src.datahub.core.plugin_loader import PluginLoadError, build_normalizer_map, build_scope_map
+from src.datahub.core.plugin_validation import prepare_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanService
 from src.datahub.core.services.job_service import JobService
 from src.datahub.core.time_utils import datahub_timezone_name
@@ -85,7 +85,7 @@ def create_app(
     trigger_clients: dict[str, ConnectorClient] | None = None,
 ) -> FastAPI:
     active_settings = settings or Settings.from_env()
-    plugins, plugin_failures = load_plugins(
+    plugins, plugin_failures, registry = prepare_plugins(
         active_settings.plugin_dir,
         strict=active_settings.strict_plugins,
     )
@@ -96,7 +96,6 @@ def create_app(
             len(plugin_failures),
             ", ".join(f"{failure.directory}: {failure.error}" for failure in plugin_failures),
         )
-    registry = load_registry_from_plugins(plugins)
     active_store = store or DataHubStore(active_settings.db_path, registry, scope_mappings=build_scope_map(plugins))
     active_store.init_schema(dev_mode=active_settings.dev_mode)
     purged = active_store.purge_failed_payloads(active_settings.failed_payload_retention_days)
@@ -225,7 +224,17 @@ def create_app(
         Applying a changed plugin set still requires a restart because routers,
         registry and store are wired at create_app() time.
         """
-        loaded, failures = load_plugins(active_settings.plugin_dir, strict=False)
+        try:
+            loaded, failures, _registry = prepare_plugins(
+                active_settings.plugin_dir, strict=False,
+            )
+        except PluginLoadError as exc:
+            return {
+                "loaded": [],
+                "failures": [{"directory": "<cross-plugin>", "error": str(exc)}],
+                "applied": False,
+                "note": "restart required to apply plugin changes",
+            }
         return {
             "loaded": [plugin.name for plugin in loaded],
             "failures": [{"directory": failure.directory, "error": failure.error} for failure in failures],

@@ -141,6 +141,13 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                 self.create_api_key("local-admin", ["admin", "ingestion", "query"], token="dev-admin-key", conn=conn)
                 self.create_api_key("local-ingestion", ["ingestion"], token="dev-ingestion-key", conn=conn)
 
+    def plugin_id_for_producer(self, conn: sqlite3.Connection, producer_job_id: str) -> str | None:
+        row = conn.execute(
+            "SELECT plugin_id FROM ingestion_jobs WHERE downloader_job_id = ?",
+            (producer_job_id,),
+        ).fetchone()
+        return str(row["plugin_id"]) if row and row["plugin_id"] else None
+
     def purge_failed_payloads(self, retention_days: int) -> int:
         """Remove stored raw payloads from failed messages older than the window.
 
