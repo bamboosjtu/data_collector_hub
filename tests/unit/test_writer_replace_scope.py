@@ -101,6 +101,7 @@ class TestTowerEmptySnapshot:
             {"singleProjectCode": "A"},
             [],  # empty rows
         )
+        payload["snapshot_complete"] = True
 
         validated = validate_payload(store.registry, payload, store.apply_scope_mappings)
         assert len(validated) == 1

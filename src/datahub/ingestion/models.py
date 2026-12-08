@@ -20,4 +20,8 @@ class TableBatchPayload(BaseModel):
     dataset_key: str = Field(min_length=1, max_length=200)
     scope_key: str | None = None
     payload_hash: str = Field(min_length=1, max_length=200)
+    snapshot_id: str | None = Field(default=None, max_length=200)
+    snapshot_complete: bool | None = None
+    part_index: int | None = Field(default=None, ge=1)
+    part_count: int | None = Field(default=None, ge=1)
     tables: list[TablePayload] = Field(min_length=1)

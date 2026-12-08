@@ -72,6 +72,22 @@ def normalize_plan_sgcc_year(
     ]
 
 
+_PROGRESS_WRAPPER_KEYS = {"code", "message", "success", "successful", "traceId", "resultHint", "data"}
+
+
+def _reject_progress_error_wrapper(raw: dict[str, Any]) -> None:
+    """Fail closed when upstream returns an error/envelope instead of progress data."""
+    success = raw.get("success", raw.get("successful"))
+    if success is False:
+        detail = raw.get("message") or raw.get("code") or "upstream returned success=false"
+        raise ValueError(f"upstream_error: {detail}")
+    if not raw:
+        raise ValueError("upstream_error: empty progress response")
+    if set(raw) <= _PROGRESS_WRAPPER_KEYS and "type" not in raw and "children" not in raw:
+        detail = raw.get("message") or raw.get("code") or "progress response contains no data"
+        raise ValueError(f"upstream_error: {detail}")
+
+
 def normalize_plan_progress(
     table_name: str,
     scope_values: dict[str, Any],
@@ -112,6 +128,7 @@ def normalize_plan_progress(
 
     for row in rows:
         raw = row.get("raw") or {}
+        _reject_progress_error_wrapper(raw)
         _flatten([raw])
 
     return [

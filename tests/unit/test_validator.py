@@ -42,8 +42,8 @@ def _registry(table: TableSpec | None = None) -> SchemaRegistry:
     return SchemaRegistry(version=1, tables={"t": table}, datasets={"ds"}, raw={"tables": {"t": {}}})
 
 
-def _payload(rows, *, scope_values=None, table_name="t", dataset_key="ds"):
-    return {
+def _payload(rows, *, scope_values=None, table_name="t", dataset_key="ds", **snapshot):
+    payload = {
         "dataset_key": dataset_key,
         "tables": [{
             "table_name": table_name,
@@ -51,6 +51,8 @@ def _payload(rows, *, scope_values=None, table_name="t", dataset_key="ds"):
             "rows": rows,
         }],
     }
+    payload.update(snapshot)
+    return payload
 
 
 def _validate(rows, table=None, **kwargs):
@@ -155,17 +157,68 @@ class TestValidatePayload:
         with pytest.raises(ValueError, match="missing_scope_values"):
             _validate([{"id": "1"}], table=table, scope_values={})
 
-    def test_empty_replace_scope_is_kept(self):
+    def test_empty_replace_scope_is_kept_only_when_complete(self):
         table = _table(write_mode="replace_scope", scope_columns=("scope",))
-        result = _validate([], table=table, scope_values={"scope": "S1"})
+        result = _validate(
+            [], table=table, scope_values={"scope": "S1"}, snapshot_complete=True,
+        )
         assert len(result) == 1
         assert result[0][2] == []
 
-    def test_empty_full_replace_is_kept(self):
+    def test_empty_replace_scope_without_completeness_is_rejected(self):
         table = _table(write_mode="replace_scope", scope_columns=())
-        result = _validate([], table=table)
+        with pytest.raises(ValueError, match="empty replace_scope requires"):
+            _validate([], table=table)
+
+    def test_empty_replace_scope_with_false_completeness_is_rejected(self):
+        table = _table(write_mode="replace_scope", scope_columns=())
+        with pytest.raises(ValueError, match="requires a complete snapshot"):
+            _validate([], table=table, snapshot_complete=False)
+
+    def test_incomplete_partial_replace_scope_is_rejected(self):
+        table = _table(write_mode="replace_scope", scope_columns=())
+        with pytest.raises(ValueError, match="requires a complete snapshot"):
+            _validate(
+                [{"id": "1"}], table=table, part_index=1, part_count=2,
+            )
+
+    def test_final_part_can_replace(self):
+        table = _table(write_mode="replace_scope", scope_columns=())
+        result = _validate(
+            [{"id": "1"}], table=table, part_index=2, part_count=2,
+        )
         assert len(result) == 1
-        assert result[0][2] == []
+
+    def test_legacy_non_empty_replace_scope_remains_compatible(self):
+        table = _table(write_mode="replace_scope", scope_columns=())
+        assert len(_validate([{"id": "1"}], table=table)) == 1
+
+    def test_duplicate_same_scope_is_merged(self):
+        table = _table(write_mode="replace_scope", scope_columns=("scope",))
+        payload = {
+            "dataset_key": "ds",
+            "snapshot_complete": True,
+            "tables": [
+                {"table_name": "t", "scope_values": {"scope": "S1"}, "rows": [{"id": "1"}]},
+                {"table_name": "t", "scope_values": {"scope": "S1"}, "rows": [{"id": "2"}]},
+            ],
+        }
+        result = validate_payload(_registry(table), payload, lambda _table, scope: scope)
+        assert len(result) == 1
+        assert [row["id"] for row in result[0][2]] == ["1", "2"]
+
+    def test_append_duplicate_tables_are_merged_across_scopes(self):
+        table = _table(write_mode="append", primary_key=(), scope_columns=("scope",))
+        payload = {
+            "dataset_key": "ds",
+            "tables": [
+                {"table_name": "t", "scope_values": {"scope": "S1"}, "rows": [{"id": "1"}]},
+                {"table_name": "t", "scope_values": {"scope": "S2"}, "rows": [{"id": "2"}]},
+            ],
+        }
+        result = validate_payload(_registry(table), payload, lambda _table, scope: scope)
+        assert len(result) == 1
+        assert [row["id"] for row in result[0][2]] == ["1", "2"]
 
     def test_empty_upsert_is_skipped(self):
         assert _validate([], table=_table(write_mode="upsert")) == []

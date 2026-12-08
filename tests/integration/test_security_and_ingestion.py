@@ -227,14 +227,14 @@ class TestOpsAndQuerySecurity:
 class TestIngestion:
     def _service(self, tmp_path) -> tuple[DataHubStore, IngestionService]:
         path = tmp_path / "ingest.db"
-        from src.datahub.core.plugin_loader import build_scope_map, load_all_plugins
+        from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_all_plugins
         from src.datahub.core.registry import load_registry_from_plugins
 
         plugins = load_all_plugins(Path("plugins"))
         registry = load_registry_from_plugins(plugins)
         store = DataHubStore(path, registry, scope_mappings=build_scope_map(plugins))
         store.init_schema(dev_mode=True)
-        return store, IngestionService(store)
+        return store, IngestionService(store, normalizer_map=build_normalizer_map(plugins))
 
     def test_idempotency_states(self, tmp_path):
         store, svc = self._service(tmp_path)
@@ -303,6 +303,7 @@ class TestIngestion:
             "collect_run_id": "run_test",
             "dataset_key": "plan_progress",
             "payload_hash": "h2",
+            "snapshot_complete": True,
             "tables": [{
                 "table_name": "dcp_plan_project_progress",
                 "scope_values": {},
@@ -311,6 +312,59 @@ class TestIngestion:
         }
         assert svc.ingest_table_batch(empty)["status"] == "accepted"
         assert store.query_table("dcp_plan_project_progress", {}) == []
+
+    def test_duplicate_replace_scope_tables_do_not_delete_each_other(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        payload = {
+            "batch_version": "v1",
+            "message_id": "m_dup",
+            "idempotency_key": "k_dup",
+            "downloader_job_id": "dl_test",
+            "collect_run_id": "run_test",
+            "dataset_key": "tower",
+            "payload_hash": "h_dup",
+            "tables": [
+                {
+                    "table_name": "dcp_project_tower",
+                    "scope_values": {"singleProjectCode": "SP1"},
+                    "rows": [{"singleProjectCode": "SP1", "id": "T1"}],
+                },
+                {
+                    "table_name": "dcp_project_tower",
+                    "scope_values": {"singleProjectCode": "SP1"},
+                    "rows": [{"singleProjectCode": "SP1", "id": "T2"}],
+                },
+            ],
+        }
+        assert svc.ingest_table_batch(payload)["status"] == "accepted"
+        rows = store.query_table("dcp_project_tower", {"singleProjectCode": "SP1"})
+        assert {row["id"] for row in rows} == {"T1", "T2"}
+
+    def test_upstream_error_wrapper_does_not_clear_progress_tables(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        with store.connect() as conn, conn:
+            conn.execute(
+                "INSERT INTO dcp_plan_project_progress(prjCode, prjName) VALUES ('P1', 'Existing')"
+            )
+        payload = {
+            "batch_version": "v1",
+            "message_id": "m_error",
+            "idempotency_key": "k_error",
+            "downloader_job_id": "dl_test",
+            "collect_run_id": "run_test",
+            "dataset_key": "plan_progress",
+            "payload_hash": "h_error",
+            "snapshot_complete": True,
+            "tables": [{
+                "table_name": "dcp_plan_progress",
+                "scope_values": {},
+                "rows": [{"raw": {"success": False, "code": "500", "message": "upstream down"}}],
+            }],
+        }
+        result = svc.ingest_table_batch(payload)
+        assert result["status"] == "failed"
+        assert result["error_code"] == "upstream_error"
+        assert store.query_table("dcp_plan_project_progress", {})[0]["prjCode"] == "P1"
 
     def test_terminal_job_is_not_reopened_by_late_batch(self, tmp_path):
         store, svc = self._service(tmp_path)
