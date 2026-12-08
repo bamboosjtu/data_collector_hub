@@ -125,6 +125,7 @@ uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 | `GET /ingestion/v1/jobs/summary` | admin | 状态汇总 |
 | `GET /ingestion/v1/jobs/{id}` | admin | job 详情；`include_producer_status=true` 可选 |
 | `GET /ingestion/v1/jobs/{id}/children` | admin | 子 job |
+| `GET /ingestion/v1/jobs/{id}/attempts` | admin | JobAttempt 历史 |
 | `GET /ingestion/v1/fanout-runs` | admin | fan-out run 列表 |
 | `GET /ingestion/v1/jobs/{id}/fanout` | admin | fan-out 详情 |
 | `POST /ingestion/v1/jobs/{id}/retry` | ingestion | 原地重试 |
@@ -229,6 +230,7 @@ TableBatch 的 `replace_scope` 快照支持：
 
 - SQLite WAL，`busy_timeout=30s`，`synchronous=NORMAL`，每操作独立连接。
 - 入库使用 `BEGIN IMMEDIATE`，幂等判断和业务表写入在同一事务。
+- `payload_hash` 是 producer 幂等标识；服务端另算 `content_hash` 检测重试内容漂移，两者不要求相等。
 - fan-out tick 的 item 终态更新按 tick 批量提交；submission/retry 即时提交。
 - 应用层写队列尚未实现；极端并发下仍可能排队。
 - 失败消息原始 payload 默认保留 30 天，启动时清理；成功消息会清空原始 payload。
