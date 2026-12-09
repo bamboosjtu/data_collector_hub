@@ -197,13 +197,13 @@ tables:
 - 启动校验列类型/NOT NULL、primary key/unique、append 唯一索引、indexes；漂移拒绝启动。
 - 缺失可空列自动 `ALTER TABLE ADD COLUMN`；新增 NOT NULL 列、PK/write_mode 变更必须显式迁移。
 
-TableBatch 的 `replace_scope` 快照支持：
+在一个 TableBatch 中提交完整的 `replace_scope` 快照：
 
 ```json
-{"snapshot_complete": true, "snapshot_id": "...", "part_index": 1, "part_count": 3}
+{"snapshot_complete": true, "snapshot_id": "..."}
 ```
 
-空 `replace_scope` 必须显式 `snapshot_complete=true` 或提供完整最后分片；不完整分片拒绝覆盖。
+空 `replace_scope` 可用 `snapshot_complete=true` 或显式的单片 `part_index=part_count=1` 声明完整。producer 须在提交前汇总多片快照。
 - `query_filters` 列建议声明 `indexes`。
 - 插件目录隔离加载；坏插件默认跳过并在 `/health/ready` 报告；`DATAHUB_STRICT_PLUGINS=1` 恢复 fail-fast。
 - 插件变更不支持热应用，必须重启。

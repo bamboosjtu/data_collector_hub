@@ -43,7 +43,7 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
         wait_for_terminal = bool(step_row["wait_for_terminal"])
 
         # A resumed run must not execute already-completed steps again.
-        if step_row["status"] in ("succeeded", "skipped"):
+        if step_row["status"] == "succeeded":
             continue
 
         # If a previous step failed, mark remaining as skipped
@@ -54,7 +54,7 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
             continue
 
         # Mark step running and heartbeat the run.
-        service._store.update_scheduled_run_step(step_id, status="running")
+        service._store.start_scheduled_run_step(step_id)
         service._store.update_scheduled_run(run_id, status="running")
 
         try:
@@ -130,6 +130,12 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
         current_plan = service._store.get_scheduled_plan(plan_name)
         if current_plan and not current_plan.get("next_run_at"):
             next_run_at = service._compute_next_daily_run(plan)
+
+    if run_status == "succeeded" and any(
+        step["status"] != "succeeded" for step in service._store.get_scheduled_run_steps(run_id)
+    ):
+        run_status = "failed"
+        run_error = "plan has unfinished steps"
 
     # Finalize run
     service._store.update_scheduled_run(run_id, status=run_status, error=run_error)

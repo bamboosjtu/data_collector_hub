@@ -182,10 +182,10 @@ class TestValidatePayload:
                 [{"id": "1"}], table=table, part_index=1, part_count=2,
             )
 
-    def test_final_part_can_replace(self):
+    def test_single_part_can_replace(self):
         table = _table(write_mode="replace_scope", scope_columns=())
         result = _validate(
-            [{"id": "1"}], table=table, part_index=2, part_count=2,
+            [{"id": "1"}], table=table, part_index=1, part_count=1,
         )
         assert len(result) == 1
 

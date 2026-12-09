@@ -76,22 +76,24 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
     def init_schema(self, *, dev_mode: bool = False) -> None:
         with closing(self.connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode = WAL")
-            create_metadata_tables(conn)
-            self._migrate_metadata_columns(conn)
-            for table in self.registry.tables.values():
-                create_business_table(conn, table)
-                self._migrate_business_table(conn, table)
-                self._validate_business_table_schema(conn, table)
+            create_metadata_tables(conn, begin_immediate=True)
             for plugin_id, plugin_schema in self.registry.plugin_schemas.items():
+                plugin_version = int(plugin_schema["version"])
                 existing_plugin = conn.execute(
                     "SELECT schema_version, checksum FROM plugin_schema_versions WHERE plugin_id = ?",
                     (plugin_id,),
                 ).fetchone()
-                if existing_plugin is not None and existing_plugin["checksum"] != plugin_schema["checksum"]:
-                    raise SchemaMigrationError(
-                        f"plugin {plugin_id!r} schema checksum changed without a version bump; "
-                        "update that plugin's tables.yaml version and provide a migration"
-                    )
+                if existing_plugin is not None:
+                    stored_version = existing_plugin["schema_version"]
+                    if plugin_version < stored_version:
+                        raise SchemaMigrationError(
+                            f"plugin {plugin_id!r} schema downgrade from {stored_version} to {plugin_version}"
+                        )
+                    if plugin_version == stored_version and existing_plugin["checksum"] != plugin_schema["checksum"]:
+                        raise SchemaMigrationError(
+                            f"plugin {plugin_id!r} schema checksum changed without a version bump; "
+                            "update that plugin's tables.yaml version and provide a migration"
+                        )
                 conn.execute(
                     """
                     INSERT INTO plugin_schema_versions(plugin_id, schema_version, checksum, updated_at)
@@ -103,7 +105,7 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                     """,
                     (
                         plugin_id,
-                        int(plugin_schema["version"]),
+                        plugin_version,
                         str(plugin_schema["checksum"]),
                         datahub_now_text(),
                     ),
@@ -126,6 +128,11 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
                     f"schema {version} checksum changed without a version bump; "
                     "update tables.yaml version and provide a migration"
                 )
+            self._migrate_metadata_columns(conn)
+            for table in self.registry.tables.values():
+                self._migrate_business_table(conn, table)
+                create_business_table(conn, table)
+                self._validate_business_table_schema(conn, table)
             conn.execute("UPDATE schema_versions SET active = 0 WHERE schema_version != ?", (version,))
             conn.execute(
                 """
@@ -187,6 +194,8 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
     @staticmethod
     def _migrate_business_table(conn: sqlite3.Connection, table) -> None:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({quote_ident(table.table_name)})").fetchall()}
+        if not existing:
+            return
         for name, column in table.columns.items():
             if name in existing:
                 continue

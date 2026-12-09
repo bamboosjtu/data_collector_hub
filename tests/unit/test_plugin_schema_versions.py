@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 
-from src.datahub.core.registry import SchemaRegistry
+from src.datahub.core.plugin_loader import load_plugin
+from src.datahub.core.registry import SchemaRegistry, load_registry_from_plugins
 from src.datahub.core.specs import ColumnSpec, TableSpec
 from src.datahub.storage.sqlite import DataHubStore, SchemaMigrationError
 
@@ -65,3 +67,54 @@ def test_same_plugin_version_checksum_change_is_rejected(tmp_path):
     )
     with pytest.raises(SchemaMigrationError, match="plugin 'dcp'"):
         DataHubStore(path, changed).init_schema()
+
+
+@pytest.fixture
+def plugin_database(tmp_path):
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text(
+        "name: demo\nversion: 1\nconnector: {type: external_sync}\n", encoding="utf-8",
+    )
+
+    def store(version, *, changed=False, incompatible=False):
+        columns = {"id": {"type": "integer" if incompatible else "string", "nullable": False}}
+        if changed:
+            columns["comment"] = {"type": "string", "nullable": True}
+        settings = {"dataset_key": "ds", "write_mode": "upsert", "primary_key": ["id"], "columns": columns}
+        if changed:
+            settings["indexes"] = [["comment"]]
+        (folder / "tables.yaml").write_text(
+            yaml.safe_dump({"version": version, "tables": {"entries": settings}}), encoding="utf-8",
+        )
+        return DataHubStore(tmp_path / "demo.db", load_registry_from_plugins([load_plugin(folder)]))
+
+    return store
+
+
+def test_plugin_version_bump_adds_nullable_column_with_index(plugin_database):
+    old = plugin_database(1)
+    old.init_schema()
+    upgraded = plugin_database(2, changed=True)
+    upgraded.init_schema()
+    upgraded.init_schema()
+    assert upgraded._get_row("SELECT schema_version FROM plugin_schema_versions", ()) == {"schema_version": 2}
+    assert "comment" in {row["name"] for row in upgraded._get_rows("PRAGMA table_info(entries)", ())}
+    assert ("comment",) == tuple(
+        row["name"] for row in upgraded._get_rows("PRAGMA index_info(idx_entries_comment)", ())
+    )
+    with pytest.raises(SchemaMigrationError, match="downgrade"):
+        old.init_schema()
+
+
+@pytest.mark.parametrize(("version", "incompatible", "error"), [(1, False, "checksum"), (2, True, "type drift")])
+def test_rejected_plugin_migration_preserves_schema(plugin_database, version, incompatible, error):
+    old = plugin_database(1)
+    old.init_schema()
+    before = old._get_rows("SELECT name, sql FROM sqlite_master ORDER BY name", ())
+    versions = old._get_rows("SELECT * FROM plugin_schema_versions", ())
+    changed = plugin_database(version, changed=True, incompatible=incompatible)
+    with pytest.raises(SchemaMigrationError, match=error):
+        changed.init_schema()
+    assert old._get_rows("SELECT name, sql FROM sqlite_master ORDER BY name", ()) == before
+    assert old._get_rows("SELECT * FROM plugin_schema_versions", ()) == versions

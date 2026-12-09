@@ -172,6 +172,17 @@ class ScheduleStoreMixin:
                 (run_id, step_order, command_name, params_json, status, wait_for_terminal, now, now),
             )
 
+    def start_scheduled_run_step(self, step_id: int) -> None:
+        now = datahub_now_text()
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                """UPDATE scheduled_run_steps
+                   SET status = 'running', job_id = NULL, result_json = NULL, error = NULL,
+                       started_at = ?, finished_at = NULL, updated_at = ?
+                   WHERE id = ?""",
+                (now, now, step_id),
+            )
+
     def update_scheduled_run_step(
         self,
         step_id: int,

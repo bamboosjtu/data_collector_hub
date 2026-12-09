@@ -13,7 +13,7 @@ from src.datahub.storage.sqlite import DataHubStore
 from src.datahub.storage.writer import write_table
 
 from .idempotency import classify
-from .validator import validate_payload
+from .validator import prepare_payload
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,9 @@ class IngestionService:
         try:
             expanded_tables = self._apply_normalizers(payload.get("tables") or [])
             expanded_payload = {**payload, "tables": expanded_tables}
-            validated = validate_payload(self.store.registry, expanded_payload, self.store.apply_scope_mappings)
-            content_hash = _content_hash(payload["dataset_key"], validated)
+            batch = prepare_payload(self.store.registry, expanded_payload, self.store.apply_scope_mappings)
+            validated = batch.writes
+            content_hash = _content_hash(payload["dataset_key"], batch.fingerprint)
         except ValueError as exc:
             self._record_failed_message(payload, str(exc), error_code=_error_code(str(exc)), content_hash=content_hash)
             return self._error_response(message_id, str(exc))

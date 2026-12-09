@@ -21,7 +21,7 @@ def write_table(
     if table.write_mode == "replace_scope":
         if table.scope_column_names:
             where = " AND ".join(f"{quote_ident(name)} = ?" for name in table.scope_column_names)
-            values = [scope_values[name] for name in table.scope_column_names]
+            values = [_db_value(scope_values[name]) for name in table.scope_column_names]
             deleted_count = conn.execute(f"DELETE FROM {quote_ident(table.table_name)} WHERE {where}", values).rowcount
         else:
             deleted_count = conn.execute(f"DELETE FROM {quote_ident(table.table_name)}").rowcount

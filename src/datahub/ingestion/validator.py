@@ -1,24 +1,37 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from src.datahub.core.registry import SchemaRegistry, TableSpec, validate_row, validate_scope
 
+TableWrite = tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]
+
+
+@dataclass
+class ValidatedBatch:
+    writes: list[TableWrite]
+    fingerprint: list[TableWrite]
+
 
 def validate_payload(
     registry: SchemaRegistry, payload: dict[str, Any], apply_scope_mappings
-) -> list[tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]]:
+) -> list[TableWrite]:
+    return prepare_payload(registry, payload, apply_scope_mappings).writes
+
+
+def prepare_payload(registry: SchemaRegistry, payload: dict[str, Any], apply_scope_mappings) -> ValidatedBatch:
     """Validate a table-batch payload.
 
-    Returns a list of ``(table, scope_values, rows)`` entries to write.
+    Return the entries to write and the entries used for the v1 content hash.
     Rows are scoped to the payload's ``scope_values``; a row whose scope column
     disagrees with the declared scope is rejected instead of silently moving
     data between scopes.
 
     ``replace_scope`` requires a trustworthy snapshot. An empty snapshot is
-    accepted only with ``snapshot_complete=true`` (or the final part of a
-    complete multi-part snapshot); legacy non-empty batches remain compatible.
+    accepted only with explicit completeness; legacy non-empty batches remain
+    compatible. The replacement must fit in one TableBatch.
     """
     dataset_key = str(payload["dataset_key"])
     registry.require_dataset(dataset_key)
@@ -26,57 +39,80 @@ def validate_payload(
     if not isinstance(tables, list) or not tables:
         raise ValueError("invalid_batch: tables must be a non-empty list")
     snapshot_state = _snapshot_state(payload)
-    validated: list[tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]] = []
+    validated: list[TableWrite] = []
+    fingerprint: list[TableWrite] = []
+    replaces_scope = False
     for table_payload in tables:
         table = registry.require_table(str(table_payload.get("table_name")))
         if table.dataset_key != dataset_key:
             raise ValueError(f"table_dataset_mismatch: {table.table_name} belongs to {table.dataset_key}, not {dataset_key}")
-        scope_values = apply_scope_mappings(table.table_name, dict(table_payload.get("scope_values") or {}))
-        validate_scope(table, scope_values)
+        mapped_scope = apply_scope_mappings(table.table_name, dict(table_payload.get("scope_values") or {}))
+        scope_values = validate_scope(table, mapped_scope)
+        if table.write_mode == "replace_scope" and (snapshot_state is False or (payload.get("part_count") or 1) > 1):
+            raise ValueError(
+                f"incomplete_snapshot: {table.table_name} replace_scope requires a complete snapshot in one batch"
+            )
         raw_rows = table_payload.get("rows") or []
         valid_rows: list[dict[str, Any]] = []
         for raw_row in raw_rows:
             row = dict(raw_row)
-            _apply_scope_to_row(table, row, scope_values)
-            valid_rows.append(validate_row(table, row))
+            for name in table.scope_column_names:
+                if row.get(name) is None and name in scope_values:
+                    row[name] = scope_values[name]
+            normalized = validate_row(table, row)
+            _check_row_scope(table, row, normalized, scope_values)
+            valid_rows.append(normalized)
         if table.write_mode == "replace_scope":
-            if snapshot_state is False:
-                raise ValueError(
-                    f"incomplete_snapshot: {table.table_name} replace_scope requires a complete snapshot"
-                )
+            replaces_scope = True
             if not valid_rows and snapshot_state is not True:
                 raise ValueError(
                     f"incomplete_snapshot: {table.table_name} empty replace_scope requires snapshot_complete=true"
                 )
             validated.append((table, scope_values, valid_rows))
+            fingerprint.append((table, mapped_scope, valid_rows))
         elif valid_rows:
             validated.append((table, scope_values, valid_rows))
-    return _merge_duplicate_tables(validated)
+            fingerprint.append((table, scope_values, valid_rows))
+
+    writes = _merge_duplicate_tables(validated)
+    # Keep the v1 content_hash stable for callbacks replayed against older databases.
+    if replaces_scope:
+        fingerprint = _merge_duplicate_tables(fingerprint, fingerprint=True)
+    else:
+        fingerprint = writes
+    return ValidatedBatch(writes=writes, fingerprint=fingerprint)
 
 
 def _merge_duplicate_tables(
-    entries: list[tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]],
-) -> list[tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]]:
+    entries: list[TableWrite], *, fingerprint: bool = False,
+) -> list[TableWrite]:
     """Merge repeated table entries so a physical table is written once.
 
     append/upsert are merged per table (scope is irrelevant for append and
     upsert rows already carry their scope columns). replace_scope is merged
     per (table, canonical scope) so each scope is deleted exactly once.
     """
-    merged: dict[tuple[str, str | None], tuple[TableSpec, dict[str, Any], list[dict[str, Any]]]] = {}
-    order: list[tuple[str, str | None]] = []
+    merged: dict[tuple[str, Any], TableWrite] = {}
     for table, scope_values, rows in entries:
+        scope_key = ()
         if table.write_mode == "replace_scope":
-            scope_key = json.dumps(scope_values, ensure_ascii=False, sort_keys=True, default=str)
-        else:
-            scope_key = None
+            if fingerprint:
+                scope_key = json.dumps(scope_values, ensure_ascii=False, sort_keys=True, default=str)
+            else:
+                scope_key = tuple(scope_parameter(scope_values[name]) for name in table.scope_column_names)
         key = (table.table_name, scope_key)
         if key not in merged:
             merged[key] = (table, scope_values, list(rows))
-            order.append(key)
         else:
             merged[key][2].extend(rows)
-    return [merged[key] for key in order]
+    return list(merged.values())
+
+
+def scope_parameter(value: Any) -> Any:
+    """Use the same scalar representation for grouping and SQL binding."""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return value
 
 
 def _snapshot_state(payload: dict[str, Any]) -> bool | None:
@@ -102,19 +138,18 @@ def _snapshot_state(payload: dict[str, Any]) -> bool | None:
     return None
 
 
-def _apply_scope_to_row(table: TableSpec, row: dict[str, Any], scope_values: dict[str, Any]) -> None:
+def _check_row_scope(
+    table: TableSpec, row: dict[str, Any], normalized: dict[str, Any], scope_values: dict[str, Any],
+) -> None:
     for column in table.scope_column_names:
         if column not in scope_values:
             continue
         declared = scope_values[column]
-        if column in row:
-            value = row[column]
-            if value is None:
-                row[column] = declared
-            elif str(value) != str(declared):
-                raise ValueError(
-                    f"scope_mismatch: {table.table_name}.{column}={value!r} does not match "
-                    f"scope_values {declared!r}"
-                )
-        else:
-            row[column] = declared
+        value = normalized.get(column) if table.write_mode == "replace_scope" else row.get(column)
+        if scope_parameter(value) != scope_parameter(declared) and (
+            table.write_mode == "replace_scope" or str(value) != str(declared)
+        ):
+            raise ValueError(
+                f"scope_mismatch: {table.table_name}.{column}={value!r} does not match "
+                f"scope_values {declared!r}"
+            )

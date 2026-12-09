@@ -16,8 +16,11 @@ INGEST_META_COLUMNS = {
 }
 
 
-def create_metadata_tables(conn: sqlite3.Connection) -> None:
+def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = False) -> None:
+    # executescript commits a pending transaction, so start it inside the script.
+    begin = "BEGIN IMMEDIATE;\n" if begin_immediate else ""
     conn.executescript(
+        begin +
         """
         CREATE TABLE IF NOT EXISTS ingestion_jobs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,

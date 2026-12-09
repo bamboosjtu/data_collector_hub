@@ -169,7 +169,7 @@ tables:
 - 每个插件在 `plugin_schema_versions` 独立记录 version/checksum；全局 registry 不再用 max 插件版本做门禁。
 - 启动校验列类型、NOT NULL、primary key/unique、append 唯一索引、indexes；漂移拒绝启动。
 - 新增可空列自动迁移；新增 NOT NULL 列、PK/write_mode 变更必须显式迁移。
-- `replace_scope` 空快照必须 `snapshot_complete=true` 或完整最后分片；不完整分片拒绝覆盖。
+- `replace_scope` 的完整数据必须通过一个 TableBatch 提交。空快照需要 `snapshot_complete=true` 或 `part_index=part_count=1`。
 
 ## 5. 存储
 

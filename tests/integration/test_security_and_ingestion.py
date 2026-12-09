@@ -359,6 +359,10 @@ class TestIngestion:
 
     def test_duplicate_replace_scope_tables_do_not_delete_each_other(self, tmp_path):
         store, svc = self._service(tmp_path)
+        assert svc.ingest_table_batch(_batch("old", "old", [{"id": "old"}]))["status"] == "accepted"
+        other = _batch("other", "other", [{"id": "preserved"}])
+        other["tables"][0]["scope_values"] = {"singleProjectCode": "SP2"}
+        assert svc.ingest_table_batch(other)["status"] == "accepted"
         payload = {
             "batch_version": "v1",
             "message_id": "m_dup",
@@ -370,19 +374,35 @@ class TestIngestion:
             "tables": [
                 {
                     "table_name": "dcp_project_tower",
-                    "scope_values": {"singleProjectCode": "SP1"},
+                    "scope_values": {"singleProjectCode": "SP1", "year": "2025"},
                     "rows": [{"singleProjectCode": "SP1", "id": "T1"}],
                 },
                 {
                     "table_name": "dcp_project_tower",
-                    "scope_values": {"singleProjectCode": "SP1"},
+                    "scope_values": {"singleProjectCode": "SP1", "year": "2026"},
                     "rows": [{"singleProjectCode": "SP1", "id": "T2"}],
                 },
             ],
         }
-        assert svc.ingest_table_batch(payload)["status"] == "accepted"
+        result = svc.ingest_table_batch(payload)
+        assert (result["status"], result["table_count"], result["row_count"]) == ("accepted", 1, 2)
+        assert svc.ingest_table_batch(payload)["status"] == "duplicate_accepted"
         rows = store.query_table("dcp_project_tower", {"singleProjectCode": "SP1"})
         assert {row["id"] for row in rows} == {"T1", "T2"}
+        assert store.query_table("dcp_project_tower", {"singleProjectCode": "SP2"})[0]["id"] == "preserved"
+
+    def test_multipart_snapshot_cannot_replace_existing_rows(self, tmp_path):
+        store, svc = self._service(tmp_path)
+        assert svc.ingest_table_batch(_batch("base", "base", [{"id": "old"}]))["status"] == "accepted"
+        for batch in [
+            {**_batch("tail", "tail", []), "part_index": 2},
+            {**_batch("head", "head", [{"id": "first"}]), "part_index": 1},
+            {**_batch("last", "last", [{"id": "last"}]), "part_index": 2, "snapshot_complete": True},
+        ]:
+            batch.update(snapshot_id="split-snapshot", part_count=2)
+            for _ in range(2):
+                assert svc.ingest_table_batch(batch)["error_code"] == "incomplete_snapshot"
+                assert [row["id"] for row in store.query_table("dcp_project_tower", {})] == ["old"]
 
     def test_upstream_error_wrapper_does_not_clear_progress_tables(self, tmp_path):
         store, svc = self._service(tmp_path)

@@ -111,11 +111,16 @@ def validate_row(table: TableSpec, row: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def validate_scope(table: TableSpec, scope_values: dict[str, Any]) -> None:
-    if table.write_mode == "replace_scope":
-        missing = [name for name in table.scope_column_names if scope_values.get(name) is None]
-        if missing:
-            raise ValueError(f"missing_scope_values: {table.table_name} requires scope values: {', '.join(missing)}")
+def validate_scope(table: TableSpec, scope_values: dict[str, Any]) -> dict[str, Any]:
+    if table.write_mode != "replace_scope":
+        return scope_values
+    missing = [name for name in table.scope_column_names if scope_values.get(name) is None]
+    if missing:
+        raise ValueError(f"missing_scope_values: {table.table_name} requires scope values: {', '.join(missing)}")
+    return {
+        name: _coerce(scope_values[name], table.columns[name].type, table.table_name, name)
+        for name in table.scope_column_names
+    }
 
 
 def _registry_from_table_payloads(payloads: list[tuple[PluginSpec | None, dict[str, Any]]]) -> SchemaRegistry:

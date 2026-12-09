@@ -16,6 +16,7 @@ from src.datahub.core.services.collection_plan_service import (
     resolve_plan_params,
 )
 from src.datahub.core.services.job_service import JobResult, JobService
+from src.datahub.core.services.job_types import JobServiceError
 from src.datahub.core.specs import PlanSpec
 from src.datahub.core.time_utils import datahub_today, datahub_yesterday
 from src.datahub.storage.ddl import create_metadata_tables
@@ -252,17 +253,23 @@ class TestLongStepHeartbeat:
 
     def test_resume_skips_completed_steps(self, plan_service, store, mock_job_service):
         plan_service.seed_default_plans()
+        submitted = JobResult(ingestion_job_id="job", status="accepted")
+        mock_job_service.submit_command.side_effect = [
+            submitted, JobServiceError("external_sync_failed", "boom"), submitted, submitted,
+        ]
         result = plan_service.run_plan_now("test_daily", source="api")
-        _wait_for_run(store, result.run_id)
-        steps = store.get_scheduled_run_steps(result.run_id)
-        store.update_scheduled_run(result.run_id, status="failed", error="crashed")
-        store.update_scheduled_run_step(steps[1]["id"], status="pending")
-        mock_job_service.submit_command.reset_mock()
+        assert _wait_for_run(store, result.run_id)["status"] == "failed"
+        assert [step["status"] for step in store.get_scheduled_run_steps(result.run_id)] == [
+            "succeeded", "failed", "skipped",
+        ]
         plan_service.resume_run(result.run_id, source="api")
         resumed = _wait_for_run(store, result.run_id)
         assert resumed["status"] == "succeeded"
-        assert mock_job_service.submit_command.call_count == 1
-        assert store.get_scheduled_run_steps(result.run_id)[0]["status"] == "succeeded"
+        assert [call.args[0] for call in mock_job_service.submit_command.call_args_list] == [
+            "test_command_0", "test_command_1", "test_command_1", "test_command_2",
+        ]
+        steps = store.get_scheduled_run_steps(result.run_id)
+        assert [(step["status"], step["error"]) for step in steps] == [("succeeded", None)] * 3
 
     def test_finished_run_thread_is_removed(self, plan_service, store):
         plan_service.seed_default_plans()
