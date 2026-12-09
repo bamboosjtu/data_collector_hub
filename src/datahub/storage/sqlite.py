@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from src.datahub.control.job_state import FanoutClaim
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.core.time_utils import datahub_now, datahub_now_text
 
@@ -31,7 +32,7 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         self.db_path = Path(db_path)
         self.registry = registry
         self.scope_mappings = scope_mappings or {}
-        self._fanout_write_batch: list[tuple[int, str, str | None, str | None]] | None = None
+        self._fanout_write_batch: list[tuple[int, str, str | None, str | None, FanoutClaim | None]] | None = None
 
     def begin_fanout_tick(self) -> None:
         """Buffer per-item terminal updates for one fan-out tick.
@@ -55,9 +56,12 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
                 """UPDATE fanout_items
                    SET status = ?, child_job_id = COALESCE(?, child_job_id),
                        error = COALESCE(?, error), updated_at = ?
-                   WHERE id = ?""",
-                [(status, child_job_id, error, now, item_id)
-                 for item_id, status, child_job_id, error in updates],
+                   WHERE id = ? AND (
+                     ? IS NULL OR (status = 'submitting' AND claimed_by = ? AND claimed_at = ?)
+                   )""",
+                [(status, child_job_id, error, now, item_id,
+                  claim.owner if claim else None, claim.owner if claim else None, claim.claimed_at if claim else None)
+                 for item_id, status, child_job_id, error, claim in updates],
             )
         return len(updates)
 
@@ -291,9 +295,12 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         parent_job_id: str | None = None,
         retry_of_job_id: str | None = None,
         source: str = "api",
-    ) -> None:
+        fanout_claim: FanoutClaim | None = None,
+    ) -> bool:
         now_text = datahub_now_text()
         with closing(self.connect()) as conn, conn:
+            if fanout_claim and not self._bind_fanout_claim(conn, fanout_claim, parent_job_id, ingestion_job_id, now_text):
+                return False
             conn.execute(
                 """
                 INSERT INTO ingestion_jobs(ingestion_job_id, parent_job_id, retry_of_job_id, plugin_id, trigger_key, downloader_job_id, dataset_key, params_json, source, status, started_at, created_at, updated_at)
@@ -307,6 +314,7 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
                    VALUES (?, 1, ?, ?, 'triggering', ?, ?, ?)""",
                 (ingestion_job_id, producer_job_id, source, now_text, now_text, now_text),
             )
+        return True
 
     def mark_job(
         self,
@@ -318,6 +326,8 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         error: str | None = None,
         expected_statuses: tuple[str, ...] | None = None,
         guard_terminal: bool = True,
+        expected_producer_job_id: str | None = None,
+        stale_before: str | None = None,
     ) -> bool:
         """Update job status with an optional CAS guard.
 
@@ -326,6 +336,12 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         """
         where = ["ingestion_job_id = ?"]
         where_params: list[Any] = [ingestion_job_id]
+        if expected_producer_job_id is not None:
+            where.append("downloader_job_id = ?")
+            where_params.append(expected_producer_job_id)
+        if stale_before is not None:
+            where.append("COALESCE(updated_at, started_at) < ?")
+            where_params.append(stale_before)
         if expected_statuses:
             where.append(f"status IN ({', '.join('?' for _ in expected_statuses)})")
             where_params.extend(expected_statuses)
@@ -370,6 +386,13 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
             "SELECT * FROM job_attempts WHERE ingestion_job_id = ? ORDER BY attempt_no",
             (ingestion_job_id,),
         )
+
+    def is_previous_job_attempt(self, conn: sqlite3.Connection, producer_job_id: str) -> bool:
+        return conn.execute(
+            """SELECT 1 FROM job_attempts a JOIN ingestion_jobs j USING (ingestion_job_id)
+               WHERE a.downloader_job_id = ? AND j.downloader_job_id != ? LIMIT 1""",
+            (producer_job_id, producer_job_id),
+        ).fetchone() is not None
 
     def get_job(self, ingestion_job_id: str) -> dict[str, Any] | None:
         return self._get_row("SELECT * FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,))

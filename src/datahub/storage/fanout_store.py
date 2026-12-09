@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from datetime import timedelta
 from typing import Any
 
+from src.datahub.control.job_state import FanoutClaim
 from src.datahub.core.time_utils import datahub_now, datahub_now_text
 
 
@@ -125,17 +127,39 @@ class FanoutStoreMixin:
                 (child_job_id, datahub_now_text(), item_id),
             )
 
-    def update_fanout_item_terminal(self, item_id: int, *, status: str, child_job_id: str | None = None, error: str | None = None) -> None:
+    @staticmethod
+    def _bind_fanout_claim(
+        conn: sqlite3.Connection, claim: FanoutClaim, parent_id: str | None, child_id: str, now: str,
+    ) -> bool:
+        return conn.execute(
+            """UPDATE fanout_items SET status = 'submitted', child_job_id = ?, updated_at = ?
+               WHERE id = ? AND parent_job_id = ? AND status = 'submitting'
+                 AND claimed_by = ? AND claimed_at = ? AND child_job_id IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM fanout_runs WHERE parent_job_id = ?
+                       AND status = 'running' AND circuit_opened = 0 AND lease_owner = ? AND lease_until >= ?
+                 )""",
+            (child_id, now, claim.item_id, parent_id, claim.owner, claim.claimed_at, parent_id, claim.owner, now),
+        ).rowcount == 1
+
+    def update_fanout_item_terminal(
+        self, item_id: int, *, status: str, child_job_id: str | None = None, error: str | None = None,
+        expected_claim: FanoutClaim | None = None,
+    ) -> None:
         batch = getattr(self, "_fanout_write_batch", None)
         if batch is not None:
-            batch.append((item_id, status, child_job_id, error))
+            batch.append((item_id, status, child_job_id, error, expected_claim))
             return
         with closing(self.connect()) as conn, conn:
             conn.execute(
                 """UPDATE fanout_items
                    SET status = ?, child_job_id = COALESCE(?, child_job_id), error = COALESCE(?, error), updated_at = ?
-                   WHERE id = ?""",
-                (status, child_job_id, error, datahub_now_text(), item_id),
+                   WHERE id = ? AND (
+                     ? IS NULL OR (status = 'submitting' AND claimed_by = ? AND claimed_at = ?)
+                   )""",
+                (status, child_job_id, error, datahub_now_text(), item_id,
+                 expected_claim.owner if expected_claim else None, expected_claim.owner if expected_claim else None,
+                 expected_claim.claimed_at if expected_claim else None),
             )
 
     def retry_fanout_item(self, item_id: int, *, error: str, delay_seconds: int) -> None:

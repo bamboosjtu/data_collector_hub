@@ -220,6 +220,8 @@ def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = 
           ON ingestion_jobs(parent_job_id);
         CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_trigger
           ON ingestion_jobs(trigger_key);
+        CREATE INDEX IF NOT EXISTS idx_job_attempts_downloader
+          ON job_attempts(downloader_job_id);
         CREATE INDEX IF NOT EXISTS idx_table_writes_table
           ON table_writes(table_name);
         """

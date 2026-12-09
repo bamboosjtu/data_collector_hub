@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any, Protocol
 
 from src.datahub.contracts.collector import ConnectorClient
+from src.datahub.control.job_state import SUBMISSION_UNCONFIRMED
 from src.datahub.core.time_utils import datahub_now
 
 
@@ -26,6 +27,8 @@ class PollingRepository(Protocol):
         result: dict[str, Any] | None = None,
         error: str | None = None,
         expected_statuses: tuple[str, ...] | None = None,
+        expected_producer_job_id: str | None = None,
+        stale_before: str | None = None,
     ) -> bool: ...
 
 
@@ -109,7 +112,11 @@ def poll_downloader_jobs(
             if mapped_status in ("failed", "partial"):
                 error = dl_status.get("current_message") or dl_status.get("error") or None
             producer_result = _extract_producer_result(dl_status)
-            store.mark_job(job_id, status=mapped_status, producer_status=dl_status, result=producer_result, error=error)
+            if not store.mark_job(
+                job_id, status=mapped_status, producer_status=dl_status, result=producer_result,
+                error=error, expected_producer_job_id=dl_job_id, expected_statuses=(current_status,),
+            ):
+                continue
             summary["updated"] += 1
             if mapped_status == "failed":
                 summary["failed"] += 1
@@ -117,18 +124,26 @@ def poll_downloader_jobs(
         elif mapped_status and mapped_status == current_status:
             # Status unchanged — update producer_status_json anyway
             producer_result = _extract_producer_result(dl_status)
-            store.mark_job(job_id, status=current_status, producer_status=dl_status, result=producer_result)
+            store.mark_job(
+                job_id, status=current_status, producer_status=dl_status, result=producer_result,
+                expected_producer_job_id=dl_job_id, expected_statuses=(current_status,),
+            )
 
     stale_cutoff = (datahub_now() - timedelta(seconds=stale_threshold_seconds)).strftime("%Y-%m-%d %H:%M:%S")
     stale_rows = store.list_stale_jobs(stale_cutoff)
     for row in stale_rows:
-        store.mark_job(
+        error = "job stale: no status update within threshold"
+        if row["parent_job_id"] and row["status"] == "triggering":
+            error = SUBMISSION_UNCONFIRMED
+        changed = store.mark_job(
             row["ingestion_job_id"],
             status="failed",
-            error="job stale: no status update within threshold",
-            expected_statuses=("triggering", "accepted", "running", "delivering", "submitted"),
+            error=error,
+            expected_statuses=(row["status"],),
+            expected_producer_job_id=row["downloader_job_id"],
+            stale_before=stale_cutoff,
         )
-        summary["stale"] += 1
+        summary["stale"] += int(changed)
 
     # Aggregate parent job status from children
     _aggregate_parent_jobs(store)

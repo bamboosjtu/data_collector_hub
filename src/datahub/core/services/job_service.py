@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from src.datahub.contracts.collector import ConnectorClient
 from src.datahub.control.job_ids import new_producer_job_id
+from src.datahub.control.job_state import FanoutClaim
 from src.datahub.core.fan_out import build_handler_context, load_plugin_handler, run_handler_async
 from src.datahub.core.plugin_loader import find_command, find_plugin_for_job
 from src.datahub.core.services.child_retry import retry_failed_children as retry_failed_children_impl
@@ -67,6 +68,7 @@ class JobService:
         *,
         parent_job_id: str | None = None,
         retry_of_job_id: str | None = None,
+        fanout_claim: FanoutClaim | None = None,
     ) -> JobResult:
         """Submit a command for execution.
 
@@ -105,22 +107,26 @@ class JobService:
         producer_job_id = new_producer_job_id(command_name, params, command)
         trigger_type = command.trigger.get("type", "downloader_sync")
 
-        # Plugin handler trigger
-        if trigger_type == "plugin_handler":
-            handler_path = command.trigger.get("handler")
-            if not handler_path:
-                raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no handler")
+        handler_path = command.trigger.get("handler")
+        if trigger_type == "plugin_handler" and not handler_path:
+            raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no handler")
 
-            self._store.create_ingestion_job(
-                ingestion_job_id=ingestion_job_id,
-                producer_job_id=producer_job_id,
-                job_type=command_name,
-                params=params,
-                plugin_id=plugin.name,
-                source=source,
-                parent_job_id=parent_job_id,
-                retry_of_job_id=retry_of_job_id,
-            )
+        claim_args = {"fanout_claim": fanout_claim} if fanout_claim is not None else {}
+        created = self._store.create_ingestion_job(
+            ingestion_job_id=ingestion_job_id,
+            producer_job_id=producer_job_id,
+            job_type=command_name,
+            params=params,
+            plugin_id=plugin.name,
+            source=source,
+            parent_job_id=parent_job_id,
+            retry_of_job_id=retry_of_job_id,
+            **claim_args,
+        )
+        if created is False:
+            raise JobServiceError("fanout_claim_lost", f"claim expired for {command_name}")
+
+        if trigger_type == "plugin_handler":
             self._store.mark_job(ingestion_job_id, status="running")
             try:
                 handler = load_plugin_handler(handler_path, plugin_name=plugin.name)
@@ -147,18 +153,6 @@ class JobService:
                 message="plugin_handler started in background",
             )
 
-        # Default: downloader_sync trigger
-        self._store.create_ingestion_job(
-            ingestion_job_id=ingestion_job_id,
-            producer_job_id=producer_job_id,
-            job_type=command_name,
-            params=params,
-            plugin_id=plugin.name,
-            source=source,
-            parent_job_id=parent_job_id,
-            retry_of_job_id=retry_of_job_id,
-        )
-
         client = self._trigger_clients.get(plugin.name)
         if client is None:
             self._store.mark_job(ingestion_job_id, status="failed", error="no external trigger connector configured")
@@ -179,10 +173,21 @@ class JobService:
                 callback_headers=self._callback_headers,
             )
         except Exception as exc:
+            if fanout_claim is not None:
+                # The producer may have accepted the request. The poller can
+                # reconcile this attempt using its persisted producer job ID.
+                logger.warning("submission result unknown for %s: %s", producer_job_id, exc)
+                return JobResult(ingestion_job_id, "triggering", producer_job_id)
             self._store.mark_job(ingestion_job_id, status="failed", error=str(exc))
             raise JobServiceError("external_sync_failed", str(exc), ingestion_job_id=ingestion_job_id) from exc
 
-        self._store.mark_job(ingestion_job_id, status=str(response.get("status") or "accepted"), producer_status=response)
+        attempt_guard = (
+            {"expected_producer_job_id": producer_job_id, "expected_statuses": ("triggering",)}
+            if fanout_claim is not None else {}
+        )
+        self._store.mark_job(
+            ingestion_job_id, status=str(response.get("status") or "accepted"), producer_status=response, **attempt_guard,
+        )
         return JobResult(
             ingestion_job_id=ingestion_job_id,
             status=response.get("status", "accepted"),

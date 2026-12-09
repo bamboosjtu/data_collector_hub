@@ -72,6 +72,10 @@ class IngestionService:
                     )
                     return self._failed_response(message_id, mode, mode, status="conflict")
 
+                if self.store.is_previous_job_attempt(conn, payload["downloader_job_id"]):
+                    return self._failed_response(
+                        message_id, "stale_attempt", "producer attempt has been superseded", status="conflict",
+                    )
                 self._upsert_writing_message(conn, payload, retry=(mode == "retry"), content_hash=content_hash)
                 total_rows = 0
                 ingestion_job_id = self.store.job_id_for_producer(conn, payload["downloader_job_id"])

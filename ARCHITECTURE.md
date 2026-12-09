@@ -104,6 +104,8 @@ GET /api/v1/...?year=2026&prjCode=P1&limit=200
 
 item 终态更新在一个 tick 内批量提交；submission/retry 即时提交，避免长事务包住外部调用。
 
+派发前，在一个 SQLite 事务内把认领的 item 绑定到子 job 和首次 attempt，再以持久化的 producer job ID 调用 `/sync`。接管后继续查询已绑定的 producer job。超过状态核对时限仍无法确认接单的派发会标记为 `producer_submission_unconfirmed`，由运维核对后决定是否重试。升级前应等待旧调度器完成已认领的提交，让旧版缺少绑定记录的条目完成回填。
+
 ### 3.5 计划
 
 插件 `plans` seed 到 `scheduled_plans`，默认 disabled。scheduler tick 检查 `next_run_at`，触发 run；run 创建使用 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次。

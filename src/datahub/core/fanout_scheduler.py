@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
+from src.datahub.control.job_state import SUBMISSION_UNCONFIRMED, FanoutClaim
 from src.datahub.core.time_utils import datahub_now_text
 
 logger = logging.getLogger(__name__)
@@ -242,7 +243,9 @@ def _advance_fanout_run_body(
         child_job = child_jobs.get(item["child_job_id"]) or store.get_job(item["child_job_id"])
         if child_job and child_job["status"] in _TERMINAL_STATUSES:
             failed = _is_child_failed(child_job)
-            if failed:
+            if child_job.get("error") == SUBMISSION_UNCONFIRMED:
+                store.update_fanout_item_terminal(item["id"], status="failed", error=SUBMISSION_UNCONFIRMED)
+            elif failed:
                 child_retry_count = _get_child_retry_count(child_job)
 
                 # Transient failure: retry with backoff (up to _MAX_TRANSIENT_RETRIES)
@@ -330,6 +333,7 @@ def _advance_fanout_run_body(
         item = store.claim_next_pending_fanout_item(parent_job_id, scheduler_id)
         if item is None:
             break
+        claim = FanoutClaim(item["id"], item["claimed_by"], item["claimed_at"])
 
         try:
             _submit_claimed_item(
@@ -337,10 +341,14 @@ def _advance_fanout_run_body(
                 job_service,
                 run,
                 item,
+                claim,
             )
         except Exception as exc:
             logger.exception("fanout %s: submit item %s failed", parent_job_id, item.get("id"))
-            store.update_fanout_item_terminal(item["id"], status="failed", error=str(exc))
+            store.update_fanout_item_terminal(
+                item["id"], status="failed", error=str(exc),
+                expected_claim=claim,
+            )
         store.update_fanout_run_submit(parent_job_id, datahub_now_text())
         run = store.get_fanout_run(parent_job_id)
         capacity -= 1
@@ -364,23 +372,23 @@ def _cooldown_elapsed(last_submit_at: str | None, cooldown_seconds: float) -> bo
         return True
 
 
-def _submit_claimed_item(store, job_service, run, item) -> None:
+def _submit_claimed_item(store, job_service, run, item, claim: FanoutClaim) -> None:
     """Submit a claimed fanout_item through the unified JobService."""
     from src.datahub.core.services.job_service import JobServiceError
 
     child_command = run["child_command"]
     params = json.loads(item["params_json"])
     try:
-        result = job_service.submit_command(
+        job_service.submit_command(
             child_command,
             params,
             source="scheduler",
             parent_job_id=run["parent_job_id"],
+            fanout_claim=claim,
         )
     except JobServiceError as exc:
-        store.update_fanout_item_terminal(item["id"], status="failed", error=exc.message)
-        return
-    store.update_fanout_item_submitted(item["id"], child_job_id=result.ingestion_job_id)
+        if exc.error_code != "fanout_claim_lost" and not exc.ingestion_job_id:
+            store.update_fanout_item_terminal(item["id"], status="failed", error=exc.message, expected_claim=claim)
 
 
 def _close_fanout_parent(store, parent_job_id: str, stats: dict[str, int], run: dict[str, Any]) -> None:

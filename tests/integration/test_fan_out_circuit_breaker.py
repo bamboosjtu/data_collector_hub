@@ -947,7 +947,10 @@ class TestFanoutRetryBaseline:
         # Return the same run dict each time so capacity calculation works
         store.get_fanout_run.return_value = run
         # Simulate 5 claims then None
-        claim_items = [{"id": i, "params_json": "{}", "parent_job_id": "ing_capacity_test"} for i in range(5)]
+        claim_items = [
+            {"id": i, "params_json": "{}", "claimed_by": "test-scheduler", "claimed_at": "2026-01-01 00:00:00"}
+            for i in range(5)
+        ]
         store.claim_next_pending_fanout_item.side_effect = claim_items + [None]
 
         _advance_fanout_run(

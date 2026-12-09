@@ -22,10 +22,13 @@ class JobQueryStoreMixin:
     def list_stale_jobs(self, cutoff: str) -> list[dict[str, Any]]:
         return self._get_rows(
             """
-            SELECT ingestion_job_id FROM ingestion_jobs
+            SELECT ingestion_job_id, downloader_job_id, status, parent_job_id FROM ingestion_jobs
             WHERE status NOT IN ('succeeded', 'partial', 'failed', 'cancelled')
               AND downloader_job_id IS NOT NULL
-              AND parent_job_id IS NULL
+              AND (parent_job_id IS NULL OR EXISTS (
+                SELECT 1 FROM fanout_items it
+                WHERE it.child_job_id = ingestion_jobs.ingestion_job_id AND it.status = 'submitted'
+              ))
               AND NOT EXISTS (
                 SELECT 1 FROM ingestion_jobs j2 WHERE j2.parent_job_id = ingestion_jobs.ingestion_job_id
               )

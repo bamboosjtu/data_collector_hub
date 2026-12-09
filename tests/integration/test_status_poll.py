@@ -93,6 +93,26 @@ class TestExtractProducerResult:
 
 
 class TestPollDownloaderJobs:
+    def test_late_producer_poll_cannot_finish_new_attempt(self, store_factory):
+        store = store_factory()
+        store.create_ingestion_job(
+            ingestion_job_id="job", producer_job_id="old", job_type="cmd", plugin_id="dcp", params={},
+        )
+        store.mark_job("job", status="running")
+
+        def respond(producer_job_id):
+            assert producer_job_id == "old"
+            store.mark_job("job", status="failed")
+            assert store.reopen_job_for_retry("job", new_downloader_job_id="new", params_json="{}")
+            return {"status": "failed", "error": "old attempt failed"}
+
+        client = MagicMock(spec=ExternalSyncClient)
+        client.get_job_status.side_effect = respond
+        assert poll_downloader_jobs(store, {"dcp": client})["updated"] == 0
+        assert [(row["downloader_job_id"], row["status"]) for row in store.list_job_attempts("job")] == [
+            ("old", "failed"), ("new", "triggering"),
+        ]
+
     def test_accepted_to_failed_syncs(self):
         """downloader returns failed -> Hub job becomes failed."""
         store = _make_store("poll_failed")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_all_plugins
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanError, CollectionPlanService
-from src.datahub.core.services.job_service import JobResult
+from src.datahub.core.services.job_service import JobResult, JobService
 from src.datahub.core.specs import PlanSpec
 from src.datahub.ingestion.service import IngestionService
 from src.datahub.storage.sqlite import DataHubStore
@@ -57,7 +58,7 @@ class _StoreJobService:
         self.store = store
         self.counter = 0
 
-    def submit_command(self, command, params, *, source="api", parent_job_id=None):
+    def submit_command(self, command, params, *, source="api", parent_job_id=None, fanout_claim=None):
         self.counter += 1
         job_id = f"child_{self.counter}"
         self.store.create_ingestion_job(
@@ -67,6 +68,7 @@ class _StoreJobService:
             params=params,
             plugin_id="dcp",
             parent_job_id=parent_job_id,
+            fanout_claim=fanout_claim,
         )
         return JobResult(ingestion_job_id=job_id, status="accepted")
 
@@ -119,8 +121,68 @@ class TestSchedulerRealStore:
         assert store.get_fanout_run("parent_real")["status"] == "succeeded"
         assert store.get_job("parent_real")["status"] == "succeeded"
 
+    def test_takeover_during_sync_keeps_the_bound_job(self, store):
+        from src.datahub.core.fanout_scheduler import fanout_scheduler_tick
+
+        plugins = load_all_plugins(Path("plugins"))
+        other = DataHubStore(store.db_path, store.registry)
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        class Connector:
+            def sync(self, *, producer_job_id, **kwargs):
+                calls.append(producer_job_id)
+                if len(calls) == 1:
+                    entered.set()
+                    assert release.wait(10)
+                return {"status": "accepted"}
+
+        clients = {"dcp": Connector()}
+
+        def tick(db, owner):
+            service = JobService(store=db, plugins=plugins, trigger_clients=clients)
+            fanout_scheduler_tick(
+                db, clients, plugins, scheduler_id=owner, callback_base_url="http://localhost:8000",
+                callback_headers=None, job_service=service,
+            )
+
+        store.create_fanout_run_with_items(
+            parent_job_id="parent", plugin_id="dcp", parent_command="parent",
+            child_command="refresh_annual_plans_current", param_sets=[{}],
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(tick, store, "first")
+            try:
+                assert entered.wait(5)
+                with closing(other.connect()) as conn, conn:
+                    conn.execute("UPDATE fanout_runs SET lease_until = '2000-01-01 00:00:00'")
+                    conn.execute("UPDATE fanout_items SET claimed_at = '2000-01-01 00:00:00'")
+                tick(other, "second")
+            finally:
+                release.set()
+            first.result(timeout=5)
+        children = store.list_child_jobs("parent")
+        assert len(children) == 1
+        assert calls == [children[0]["downloader_job_id"]]
+        assert store.list_fanout_items_with_child_jobs("parent")[0]["child_job_id"] == children[0]["ingestion_job_id"]
+
 
 class TestConcurrentIngestion:
+    def test_late_callback_for_previous_attempt_cannot_write(self, store):
+        store.create_ingestion_job(
+            ingestion_job_id="job", producer_job_id="dl_concurrency", job_type="cmd", plugin_id="dcp", params={},
+        )
+        service = IngestionService(store)
+        first = _payload()
+        assert service.ingest_table_batch(first)["status"] == "accepted"
+        store.mark_job("job", status="failed")
+        assert store.reopen_job_for_retry("job", new_downloader_job_id="new", params_json="{}")
+        assert service.ingest_table_batch(first)["status"] == "duplicate_accepted"
+        late = _payload("late", "late")
+        late["tables"][0]["rows"][0]["id"] = "late_row"
+        assert service.ingest_table_batch(late)["error_code"] == "stale_attempt"
+        assert [row["id"] for row in store.query_table("dcp_project_tower", {})] == ["T1"]
+
     def test_same_message_is_ingested_once(self, store):
         plugins = load_all_plugins(Path("plugins"))
         svc = IngestionService(store, normalizer_map=build_normalizer_map(plugins))
