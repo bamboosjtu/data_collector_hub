@@ -12,6 +12,25 @@ from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore
 
 
+def test_table_stats_route_uses_repository():
+    class TableStatsStore:
+        def get_api_key_scopes(self, token):
+            return ["admin"] if token == "test-key" else None
+
+        def get_table_stats(self, table_name):
+            if table_name != "entries":
+                raise ValueError(f"unknown_table: {table_name}")
+            return {"table": table_name, "row_count": 1, "last_updated": None}
+
+    app = FastAPI()
+    app.include_router(build_ops_router(store=TableStatsStore()))
+    client = TestClient(app, headers={"X-API-Key": "test-key"})
+    assert client.get("/api/v1/ops/table-stats?table=entries").json() == {
+        "table": "entries", "row_count": 1, "last_updated": None,
+    }
+    assert client.get("/api/v1/ops/table-stats?table=missing").status_code == 404
+
+
 def _app(tmp_path):
     store = DataHubStore(tmp_path / "ops.db", SchemaRegistry(version=1, tables={}, datasets=set(), raw={}))
     store.init_schema(dev_mode=True)

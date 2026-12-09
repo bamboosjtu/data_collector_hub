@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from src.datahub.adapters.producer.http_sync import ExternalSyncClient
+from src.datahub.contracts.collector import ConnectorClient
 from src.datahub.core.specs import ConnectorSpec, PluginSpec
-from src.datahub.core.trigger_runtime import ConnectorClient, ExternalSyncClient
 
 ConnectorFactory = Callable[[ConnectorSpec], ConnectorClient]
 

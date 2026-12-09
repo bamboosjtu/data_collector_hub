@@ -15,6 +15,7 @@ from src.datahub.core.time_utils import datahub_now, datahub_now_text
 from .auth_store import AuthStoreMixin
 from .ddl import create_business_table, create_metadata_tables, quote_ident, sqlite_type
 from .fanout_store import FanoutStoreMixin
+from .job_queries import JobQueryStoreMixin
 from .schedule_store import ScheduleStoreMixin
 from .writer import public_row
 
@@ -25,7 +26,7 @@ class SchemaMigrationError(RuntimeError):
     """Raised when the live SQLite schema is incompatible with the registry."""
 
 
-class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
+class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQueryStoreMixin):
     def __init__(self, db_path: str | Path, registry: SchemaRegistry, scope_mappings: dict[str, dict[str, str]] | None = None):
         self.db_path = Path(db_path)
         self.registry = registry
@@ -539,6 +540,18 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin):
 
     def query_table(self, table_name: str, filters: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
         return self.query_table_page(table_name, filters, limit=limit)["items"]
+
+    def get_table_stats(self, table_name: str) -> dict[str, Any]:
+        self.registry.require_table(table_name)
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                f"""SELECT (SELECT COUNT(*) FROM {quote_ident(table_name)}) AS row_count,
+                           (SELECT MAX(im.created_at) FROM ingestion_messages im
+                            JOIN table_writes tw ON im.message_id = tw.message_id
+                            WHERE tw.table_name = ?) AS last_updated""",
+                (table_name,),
+            ).fetchone()
+        return {"table": table_name, "row_count": row["row_count"], "last_updated": row["last_updated"]}
 
 
 

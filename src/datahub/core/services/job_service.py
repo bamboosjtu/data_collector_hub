@@ -10,6 +10,8 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from src.datahub.contracts.collector import ConnectorClient
+from src.datahub.control.job_ids import new_producer_job_id
 from src.datahub.core.fan_out import build_handler_context, load_plugin_handler, run_handler_async
 from src.datahub.core.plugin_loader import find_command, find_plugin_for_job
 from src.datahub.core.services.child_retry import retry_failed_children as retry_failed_children_impl
@@ -23,7 +25,6 @@ from src.datahub.core.services.job_types import (
     strip_internal_params,
 )
 from src.datahub.core.specs import PluginSpec
-from src.datahub.core.trigger_runtime import ConnectorClient, new_producer_job_id
 from src.datahub.storage.sqlite import DataHubStore
 
 logger = logging.getLogger(__name__)

@@ -26,7 +26,9 @@ Core
 ├─ plugin_loader             manifest + tables 校验
 ├─ registry                  schema/row/scope 校验
 ├─ connectors                connector.type → ConnectorClient
-├─ trigger_runtime           /sync transport + status poll
+├─ control/polling           poll jobs and aggregate parent state
+├─ contracts/collector       producer transport interface
+├─ adapters/producer         HTTP /sync transport
 ├─ fanout_scheduler          fan-out tick
 ├─ job_service               统一触发/重试
 └─ collection_plan_service   计划 CRUD/调度/执行
@@ -35,6 +37,7 @@ Storage
 └─ DataHubStore
    ├─ sqlite.py              连接/DDL/迁移/job/message/query
    ├─ fanout_store.py        fan-out run/item
+   ├─ job_queries.py         polling and parent/child queries
    ├─ schedule_store.py      计划/run/step
    └─ auth_store.py          API key
 ```

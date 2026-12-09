@@ -19,6 +19,8 @@ from src.datahub.api import (
     register_query_routes,
 )
 from src.datahub.api.auth import require_scope
+from src.datahub.contracts.collector import ConnectorClient
+from src.datahub.control.polling import poll_downloader_jobs
 from src.datahub.core.connectors import build_trigger_clients, connector_metadata
 from src.datahub.core.fanout_scheduler import start_fanout_scheduler
 from src.datahub.core.plugin_loader import PluginLoadError, build_normalizer_map, build_scope_map
@@ -26,7 +28,6 @@ from src.datahub.core.plugin_validation import prepare_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanService
 from src.datahub.core.services.job_service import JobService
 from src.datahub.core.time_utils import datahub_timezone_name
-from src.datahub.core.trigger_runtime import ConnectorClient, poll_downloader_jobs
 from src.datahub.ingestion.service import IngestionService
 from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore

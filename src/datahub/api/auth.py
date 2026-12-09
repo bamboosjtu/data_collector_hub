@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import ipaddress
+from typing import Protocol
 
 from fastapi import Header, HTTPException, Request, status
 
-from src.datahub.storage.sqlite import DataHubStore
-
 _LOCAL_SCOPES = frozenset({"admin", "query"})
 LOCAL_OPS_COOKIE = "datahub_local_ops"
+
+
+class ApiKeyLookup(Protocol):
+    def get_api_key_scopes(self, token: str | None) -> list[str] | None: ...
 
 
 def is_loopback_request(request: Request) -> bool:
@@ -33,7 +36,7 @@ def require_local_request(request: Request) -> None:
         )
 
 
-def require_scope(store: DataHubStore, scope: str):
+def require_scope(store: ApiKeyLookup, scope: str):
     """Fail-closed API key dependency with a loopback operator exception.
 
     Missing/invalid key -> 401. Valid key without the required scope -> 403.

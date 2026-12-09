@@ -20,10 +20,12 @@ src/datahub/
     connectors.py         connector 工厂（按 connector.type）
     plugin_loader.py      plugin.yaml/tables.yaml 加载与校验
     registry.py           schema registry + 行校验
-    trigger_runtime.py    /sync 传输、状态轮询
     fanout_scheduler.py   fan-out 调度
     time_utils.py         DataHub 时区
     services/             job / collection plan
+  contracts/              producer 传输接口
+  control/                状态轮询与父任务汇总
+  adapters/producer/      HTTP /sync 传输
   ingestion/              TableBatch v1、幂等、事务写入
   storage/                SQLite DDL/迁移/写入模式/存储 mixin
   api/                    health/metadata/ingestion/admin/ops/schedules/query
