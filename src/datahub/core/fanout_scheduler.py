@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 _TERMINAL_STATUSES = frozenset({"succeeded", "partial", "failed", "cancelled"})
 
 _GENERIC_TRANSIENT_KEYWORDS = (
-    "session_expired",
     "recoverable",
     "timeout",
     "etimedout",

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from plugins.dcp.fan_out import (
@@ -31,6 +32,7 @@ from src.datahub.core.fanout_scheduler import (
     _is_child_failed,
     _is_transient_child_failure,
 )
+from src.datahub.core.plugin_loader import load_plugin
 from src.datahub.core.specs import CommandSpec, ConnectorSpec, DisplaySpec, PluginSpec
 
 # ---------------------------------------------------------------------------
@@ -535,9 +537,11 @@ class TestBatchJobLookup:
 # ---------------------------------------------------------------------------
 
 class TestIsTransientChildFailure:
-    def test_session_expired_is_transient(self):
+    def test_session_expired_requires_plugin_keyword(self):
         job = _failed_job(error="session_expired")
-        assert _is_transient_child_failure(job) is True
+        dcp = load_plugin(Path("plugins/dcp"))
+        assert _is_transient_child_failure(job) is False
+        assert _is_transient_child_failure(job, dcp.transient_error_keywords) is True
 
     def test_dcp_client_expired_is_transient(self):
         job = _failed_job(error="DCP_CLIENT_EXPIRED")
@@ -570,7 +574,7 @@ class TestIsTransientChildFailure:
     def test_transient_in_producer_status_json(self):
         job = {"status": "failed", "error": None, "row_count": 0,
                "message_received": 0, "producer_status_json": json.dumps({"error": "session_expired"})}
-        assert _is_transient_child_failure(job) is True
+        assert _is_transient_child_failure(job, ("session_expired",)) is True
 
     def test_transient_in_result_json(self):
         job = {"status": "failed", "error": None, "row_count": 0,
@@ -589,6 +593,7 @@ class TestTransientRetry:
         store = MagicMock()
         run = {
             "parent_job_id": "ing_test_retry_001",
+            "plugin_id": "dcp",
             "child_command": "refresh_daily_meetings_by_range",
             "max_concurrency": 5,
             "cooldown_seconds": 0,
@@ -614,7 +619,7 @@ class TestTransientRetry:
         store.claim_next_pending_fanout_item.return_value = None
 
         _advance_fanout_run(
-            store, {}, [], run,
+            store, {}, [load_plugin(Path("plugins/dcp"))], run,
             callback_base_url="http://localhost:8000",
             callback_headers=None,
             scheduler_id="test-scheduler",
@@ -645,7 +650,7 @@ class TestTransientRetry:
             "child_job_id": "child_002",
             "retry_count": 1,
         }
-        child_job = _failed_job(error="session_expired")
+        child_job = _failed_job(error="ETIMEDOUT")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
@@ -685,7 +690,7 @@ class TestTransientRetry:
             "child_job_id": "child_003",
             "retry_count": _MAX_TRANSIENT_RETRIES,  # Already at limit
         }
-        child_job = _failed_job(error="session_expired")
+        child_job = _failed_job(error="ETIMEDOUT")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
@@ -768,7 +773,7 @@ class TestTransientRetry:
             "child_job_id": "child_005",
             "retry_count": 0,
         }
-        child_job = _failed_job(error="session_expired")
+        child_job = _failed_job(error="ETIMEDOUT")
 
         store.claim_fanout_run.return_value = True
         store.reset_stale_submitting_items.return_value = 0
