@@ -4,7 +4,7 @@ import json
 from typing import Any
 from urllib import request
 
-from src.datahub.core.specs import ConnectorSpec
+from src.datahub.contracts.specs import ConnectorSpec
 
 
 class ExternalSyncClient:

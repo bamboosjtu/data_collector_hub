@@ -4,8 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from src.datahub.contracts.specs import PluginSpec
 from src.datahub.core.registry import SchemaRegistry
-from src.datahub.core.specs import PluginSpec
 
 
 def build_metadata_router(plugins: list[PluginSpec], registry: SchemaRegistry) -> APIRouter:

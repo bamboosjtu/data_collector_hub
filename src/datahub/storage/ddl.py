@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from src.datahub.core.specs import TableSpec
+from src.datahub.contracts.specs import TableSpec
 
 INGEST_META_COLUMNS = {
     "_ingest_message_id": "TEXT",
@@ -53,6 +53,7 @@ def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = 
           downloader_job_id TEXT,
           source TEXT,
           status TEXT,
+          phase TEXT,
           error TEXT,
           started_at TEXT,
           finished_at TEXT,

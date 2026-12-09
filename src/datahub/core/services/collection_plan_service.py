@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from src.datahub.contracts.specs import PlanSpec
 from src.datahub.core.services.job_service import JobService
 from src.datahub.core.services.plan_executor import execute_plan_run
 from src.datahub.core.services.plan_types import (
@@ -24,7 +25,6 @@ from src.datahub.core.services.plan_types import (
     StartPlanRunResult,
     resolve_plan_params,
 )
-from src.datahub.core.specs import PlanSpec
 from src.datahub.core.time_utils import datahub_now
 from src.datahub.storage.sqlite import DataHubStore
 

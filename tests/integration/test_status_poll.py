@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -93,6 +94,30 @@ class TestExtractProducerResult:
 
 
 class TestPollDownloaderJobs:
+    def test_migrated_attempt_keeps_legacy_status_and_accepts_new_phase(self, store_factory):
+        store = store_factory()
+        store.create_ingestion_job(
+            ingestion_job_id="job", producer_job_id="legacy", job_type="cmd", plugin_id="dcp", params={},
+        )
+        store.mark_job("job", status="accepted")
+        with closing(store.connect()) as conn, conn:
+            conn.execute("ALTER TABLE job_attempts DROP COLUMN phase")
+        store.init_schema()
+        original = store.list_job_attempts("job")[0]
+        assert (original["status"], original["phase"]) == ("accepted", None)
+        store.mark_job("job", status="running")
+        assert store.list_job_attempts("job")[0]["phase"] == "collecting"
+
+    def test_sealed_zero_batch_attempt_can_succeed(self, store_factory):
+        store = store_factory()
+        store.create_ingestion_job(
+            ingestion_job_id="job", producer_job_id="empty", job_type="cmd", plugin_id="dcp", params={},
+        )
+        client = MagicMock(spec=ExternalSyncClient)
+        client.get_job_status.return_value = {"status": "succeeded", "sealed_message_count": 0}
+        assert poll_downloader_jobs(store, {"dcp": client})["updated"] == 1
+        assert store.list_job_attempts("job")[0]["phase"] == "succeeded"
+
     def test_late_producer_poll_cannot_finish_new_attempt(self, store_factory):
         store = store_factory()
         store.create_ingestion_job(

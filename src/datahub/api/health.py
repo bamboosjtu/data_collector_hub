@@ -6,9 +6,9 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from src.datahub.core.plugin_loader import PluginLoadFailure
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.core.time_utils import datahub_timezone_name
+from src.datahub.plugin_runtime.manifest import PluginLoadFailure
 from src.datahub.settings import Settings
 from src.datahub.storage.sqlite import DataHubStore
 

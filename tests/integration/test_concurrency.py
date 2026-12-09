@@ -7,9 +7,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from src.datahub.control.polling import poll_downloader_jobs
 from src.datahub.core.plugin_loader import build_normalizer_map, build_scope_map, load_all_plugins
 from src.datahub.core.registry import load_registry_from_plugins
 from src.datahub.core.services.collection_plan_service import CollectionPlanError, CollectionPlanService
@@ -168,6 +170,32 @@ class TestSchedulerRealStore:
 
 
 class TestConcurrentIngestion:
+    def test_sealed_attempt_waits_for_distinct_committed_batches(self, store):
+        store.create_ingestion_job(
+            ingestion_job_id="job", producer_job_id="dl_concurrency", job_type="cmd", plugin_id="dcp", params={},
+        )
+        assert store.list_job_attempts("job")[0]["phase"] == "pending"
+        store.mark_job("job", status="accepted")
+        assert store.list_job_attempts("job")[0]["phase"] == "dispatched"
+        store.mark_job("job", status="running")
+        assert store.list_job_attempts("job")[0]["phase"] == "collecting"
+        client = MagicMock()
+        client.get_job_status.return_value = {"status": "succeeded", "sealed_message_count": 2}
+        clients = {"dcp": client}
+        poll_downloader_jobs(store, clients)
+        assert store.get_job("job")["status"] == "delivering"
+
+        service = IngestionService(store)
+        assert service.ingest_table_batch(_payload())["status"] == "accepted"
+        assert service.ingest_table_batch(_payload())["status"] == "duplicate_accepted"
+        assert store.list_job_attempts("job")[0]["phase"] == "ingesting"
+        poll_downloader_jobs(store, clients)
+        assert store.get_job("job")["status"] == "delivering"
+        assert service.ingest_table_batch(_payload("second", "second"))["status"] == "accepted"
+        poll_downloader_jobs(store, clients)
+        assert store.get_job("job")["status"] == "succeeded"
+        assert store.list_job_attempts("job")[0]["phase"] == "succeeded"
+
     def test_late_callback_for_previous_attempt_cannot_write(self, store):
         store.create_ingestion_job(
             ingestion_job_id="job", producer_job_id="dl_concurrency", job_type="cmd", plugin_id="dcp", params={},

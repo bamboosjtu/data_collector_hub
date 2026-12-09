@@ -106,6 +106,18 @@ def poll_downloader_jobs(
         summary["polled"] += 1
         dl_raw_status = dl_status.get("status", "")
         mapped_status = _DOWNLOADER_STATUS_MAP.get(dl_raw_status)
+        sealed_count = dl_status.get("sealed_message_count")
+        awaiting_ingestion = (
+            mapped_status in ("succeeded", "partial")
+            and type(sealed_count) is int
+            and sealed_count > (row["message_received"] or 0)
+        )
+        if awaiting_ingestion:
+            # Count distinct committed messages, not delivery attempts.
+            # Keep the idle deadline tied to ingestion progress.
+            if current_status == "delivering":
+                continue
+            mapped_status = "delivering"
 
         if mapped_status and mapped_status != current_status:
             error = None

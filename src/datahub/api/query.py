@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Query, Request
 from pydantic import BaseModel
 
-from src.datahub.core.specs import PluginSpec, QueryRouteSpec
+from src.datahub.contracts.specs import PluginSpec, QueryRouteSpec
 from src.datahub.storage.sqlite import DataHubStore
 
 from .auth import require_scope

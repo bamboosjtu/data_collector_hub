@@ -7,7 +7,7 @@ class JobQueryStoreMixin:
     def list_pollable_jobs(self, limit: int) -> list[dict[str, Any]]:
         return self._get_rows(
             """
-            SELECT ingestion_job_id, downloader_job_id, plugin_id, status, updated_at
+            SELECT ingestion_job_id, downloader_job_id, plugin_id, status, updated_at, message_received
             FROM ingestion_jobs
             WHERE status NOT IN ('succeeded', 'partial', 'failed', 'cancelled')
               AND downloader_job_id IS NOT NULL

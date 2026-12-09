@@ -23,11 +23,11 @@ FastAPI app (create_app + lifespan)
 └─ plugin query_routes      dynamic GET
 
 Core
-├─ plugin_loader             manifest + tables 校验
+├─ plugin_runtime            manifest 校验与 handler 运行
 ├─ registry                  schema/row/scope 校验
 ├─ connectors                connector.type → ConnectorClient
 ├─ control/polling           poll jobs and aggregate parent state
-├─ contracts/collector       producer transport interface
+├─ contracts                  插件规范与 producer 传输接口
 ├─ adapters/producer         HTTP /sync transport
 ├─ fanout_scheduler          fan-out tick
 ├─ job_service               统一触发/重试
@@ -150,6 +150,7 @@ query_routes:
 - `base_url` 必须是绝对 http(s) URL。
 - 插件目录按名称隔离；坏插件默认跳过，`/health/ready` 返回 degraded；`DATAHUB_STRICT_PLUGINS=1` 时启动失败。
 - 插件变更需重启，不支持热应用。
+- `plugin_handler` 可声明 `trigger.context: operations`，以获取查询、fan-out、状态更新和子作业提交接口。现有 handler 声明继续使用原上下文。
 
 ### 4.2 tables.yaml
 
@@ -185,6 +186,8 @@ tables:
 - 设置 `DATAHUB_ARTIFACT_DIR` 时，成功批次按内容 hash 在文件系统归档原始 payload；业务表本身仍不存原始 JSON。
 - 计划 run 可 `POST /admin/schedules/runs/{id}/resume` 从断点续跑；已完成步骤跳过。
 - 每次提交/重试记录 `job_attempts`，job 行保留最新状态；`GET /ingestion/v1/jobs/{id}/attempts` 查询历史。
+- attempt 可返回 `phase`，依次记录 `pending`、`dispatched`、`collecting` 和 `ingesting`，最终记录 `succeeded`、`partial`、`failed` 或 `cancelled`。旧记录的阶段可为空，现有 API 的 `status` 字段继续按原约定返回。
+- producer 可在终态报告中提供 `sealed_message_count`，表示该 attempt 预期提交的 TableBatch 消息总数。DataHub 等到对应数量的不同消息完成事务再确认成功或部分成功。该字段允许为 0。旧 producer 沿用既有终态约定。
 
 ## 6. 安全
 

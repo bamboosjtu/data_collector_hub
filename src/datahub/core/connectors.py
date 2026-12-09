@@ -12,7 +12,7 @@ from typing import Any
 
 from src.datahub.adapters.producer.http_sync import ExternalSyncClient
 from src.datahub.contracts.collector import ConnectorClient
-from src.datahub.core.specs import ConnectorSpec, PluginSpec
+from src.datahub.contracts.specs import ConnectorSpec, PluginSpec
 
 ConnectorFactory = Callable[[ConnectorSpec], ConnectorClient]
 

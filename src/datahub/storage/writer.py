@@ -4,7 +4,7 @@ import json
 import sqlite3
 from typing import Any
 
-from src.datahub.core.specs import TableSpec
+from src.datahub.contracts.specs import TableSpec
 from src.datahub.core.time_utils import datahub_now_text
 from src.datahub.storage.ddl import quote_ident
 

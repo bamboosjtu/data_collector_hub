@@ -7,8 +7,8 @@ import sqlite3
 from contextlib import closing
 from typing import Any
 
-from src.datahub.core.plugin_loader import NormalizerSpec, PluginSpec, load_normalizer_handler
 from src.datahub.core.time_utils import datahub_now_text
+from src.datahub.plugin_runtime.manifest import NormalizerSpec, PluginSpec, load_normalizer_handler
 from src.datahub.storage.sqlite import DataHubStore
 from src.datahub.storage.writer import write_table
 
@@ -127,16 +127,8 @@ class IngestionService:
                     """,
                     (total_rows, now_text, now_text, payload["message_id"]),
                 )
-                conn.execute(
-                    """
-                    UPDATE ingestion_jobs
-                    SET status = 'running', message_received = message_received + 1,
-                        row_count = row_count + ?, updated_at = ?
-                    WHERE downloader_job_id = ?
-                      AND status NOT IN ('succeeded','partial','failed','cancelled')
-                    """,
-                    (total_rows, now_text, payload["downloader_job_id"]),
-                )
+                if ingestion_job_id is not None:
+                    self.store.record_ingested_batch(conn, ingestion_job_id, total_rows, now_text)
                 conn.commit()
                 return {
                     "status": "accepted",

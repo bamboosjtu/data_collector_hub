@@ -152,7 +152,7 @@ def _project_fan_out(
 
     Handler returns immediately — scheduler tick advances execution.
     """
-    store = ctx["store"]
+    store = ctx.get("operations") or ctx["store"]
     parent_job_id = ctx["ingestion_job_id"]
     parent_command = ctx["command"].name
     plugin_id = ctx["plugin"].name
@@ -324,7 +324,7 @@ def _date_range_fan_out(
 
     Handler returns immediately — scheduler tick advances execution.
     """
-    store = ctx["store"]
+    store = ctx.get("operations") or ctx["store"]
     parent_job_id = ctx["ingestion_job_id"]
     parent_command = ctx["command"].name
     plugin_id = ctx["plugin"].name
@@ -424,17 +424,18 @@ def _date_range_fan_out(
 
 def refresh_daily_meetings_yesterday(ctx: dict[str, Any]) -> dict[str, Any]:
     """Resolve yesterday's date and submit a single daily_meeting_range child job."""
-    store = ctx["store"]
+    store = ctx.get("operations") or ctx["store"]
     parent_job_id = ctx["ingestion_job_id"]
-    job_service = ctx.get("job_service")
-    if job_service is None:
+    operations = ctx.get("operations") or ctx.get("job_service")
+    submit_command = operations.submit_command if operations is not None else None
+    if submit_command is None:
         store.mark_job(parent_job_id, status="failed", error="job_service not available")
         return {"total": 1, "succeeded": 0, "failed": 1, "error": "job_service not available"}
 
     yesterday = datahub_yesterday().isoformat()
     child_params = {"startDate": yesterday, "endDate": yesterday}
     try:
-        result = job_service.submit_command(
+        result = submit_command(
             "refresh_daily_meetings_by_range",
             child_params,
             source="scheduler",

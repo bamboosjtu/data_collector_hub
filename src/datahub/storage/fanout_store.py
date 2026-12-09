@@ -347,18 +347,27 @@ class FanoutStoreMixin:
             )
 
     def reopen_parent_ingestion_job(self, ingestion_job_id: str) -> None:
-        """Reopen a parent ingestion_job: set running, clear error/result_json/finished_at."""
+        """Start a new orchestration attempt for a previously closed parent."""
         with closing(self.connect()) as conn, conn:
-            conn.execute(
+            now = datahub_now_text()
+            cursor = conn.execute(
                 """UPDATE ingestion_jobs
                    SET status = 'running',
                        error = NULL,
                        result_json = NULL,
                        finished_at = NULL,
                        updated_at = ?
-                   WHERE ingestion_job_id = ?""",
-                (datahub_now_text(), ingestion_job_id),
+                   WHERE ingestion_job_id = ? AND status IN ('succeeded','partial','failed','cancelled')""",
+                (now, ingestion_job_id),
             )
+            if cursor.rowcount:
+                conn.execute(
+                    """INSERT INTO job_attempts(ingestion_job_id, attempt_no, source,
+                       status, phase, started_at, created_at, updated_at)
+                       SELECT ?, COALESCE(MAX(attempt_no), 0) + 1, 'retry', 'running', 'collecting', ?, ?, ?
+                       FROM job_attempts WHERE ingestion_job_id = ?""",
+                    (ingestion_job_id, now, now, now, ingestion_job_id),
+                )
 
     def reopen_job_for_retry(
         self,
@@ -407,8 +416,8 @@ class FanoutStoreMixin:
             ).fetchone()[0]
             conn.execute(
                 """INSERT INTO job_attempts(ingestion_job_id, attempt_no, downloader_job_id, source,
-                   status, started_at, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, 'triggering', ?, ?, ?)""",
+                   status, phase, started_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 'triggering', 'pending', ?, ?, ?)""",
                 (ingestion_job_id, next_attempt, new_downloader_job_id, source, now_text, now_text, now_text),
             )
             return True

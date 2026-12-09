@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from .specs import ColumnSpec, PluginSpec, TableSpec
+from src.datahub.contracts.specs import ColumnSpec, PluginSpec, TableSpec
 
 
 class SchemaRegistry:

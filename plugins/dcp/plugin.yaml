@@ -79,6 +79,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_towers_for_current_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -90,6 +91,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_substations_for_current_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -101,6 +103,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_line_sections_for_current_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -112,6 +115,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_towers_for_all_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -123,6 +127,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_substations_for_all_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -134,6 +139,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_line_sections_for_all_plan_projects
     max_concurrency: 5
     max_concurrency_limit: 5
@@ -153,6 +159,7 @@ commands:
     required_params: [startDate, endDate]
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:backfill_daily_meetings_by_range
     max_concurrency: 5
     max_concurrency_limit: 10
@@ -164,6 +171,7 @@ commands:
     required_params: []
     trigger:
       type: plugin_handler
+      context: operations
       handler: dcp.fan_out:refresh_daily_meetings_yesterday
 
   # 安全域 - 今日站班会快照

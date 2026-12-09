@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from src.datahub.control.job_state import FanoutClaim
+from src.datahub.control.job_state import FanoutClaim, advance_attempt_phase
 from src.datahub.core.registry import SchemaRegistry
 from src.datahub.core.time_utils import datahub_now, datahub_now_text
 
@@ -187,6 +187,10 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
 
     @staticmethod
     def _migrate_metadata_columns(conn: sqlite3.Connection) -> None:
+        attempts = {row[1] for row in conn.execute("PRAGMA table_info(job_attempts)")}
+        if "phase" not in attempts:
+            conn.execute("ALTER TABLE job_attempts ADD COLUMN phase TEXT")
+
         columns = {row[1] for row in conn.execute("PRAGMA table_info(ingestion_messages)").fetchall()}
         if "content_hash" not in columns:
             conn.execute("ALTER TABLE ingestion_messages ADD COLUMN content_hash TEXT")
@@ -310,8 +314,8 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
             )
             conn.execute(
                 """INSERT INTO job_attempts(ingestion_job_id, attempt_no, downloader_job_id, source,
-                   status, started_at, created_at, updated_at)
-                   VALUES (?, 1, ?, ?, 'triggering', ?, ?, ?)""",
+                   status, phase, started_at, created_at, updated_at)
+                   VALUES (?, 1, ?, ?, 'triggering', 'pending', ?, ?, ?)""",
                 (ingestion_job_id, producer_job_id, source, now_text, now_text, now_text),
             )
         return True
@@ -371,15 +375,45 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
             updated = cursor.rowcount > 0
             if updated:
                 finished = datahub_now_text() if status in ("succeeded", "partial", "failed", "cancelled") else None
-                conn.execute(
-                    """UPDATE job_attempts
-                       SET status = ?, error = COALESCE(?, error),
-                           finished_at = COALESCE(?, finished_at), updated_at = ?
-                       WHERE ingestion_job_id = ?
-                         AND attempt_no = (SELECT MAX(attempt_no) FROM job_attempts WHERE ingestion_job_id = ?)""",
-                    (status, error, finished, datahub_now_text(), ingestion_job_id, ingestion_job_id),
-                )
+                self._update_current_attempt(conn, ingestion_job_id, status, error, finished)
             return updated
+
+    @staticmethod
+    def _update_current_attempt(
+        conn: sqlite3.Connection, ingestion_job_id: str, status: str, error: str | None = None,
+        finished_at: str | None = None, *, batch_committed: bool = False,
+    ) -> None:
+        attempt = conn.execute(
+            """SELECT attempt_id, phase FROM job_attempts WHERE ingestion_job_id = ?
+               ORDER BY attempt_no DESC LIMIT 1""",
+            (ingestion_job_id,),
+        ).fetchone()
+        if attempt is None:
+            return
+        phase = advance_attempt_phase(attempt["phase"], status, batch_committed=batch_committed)
+        conn.execute(
+            """UPDATE job_attempts SET status = ?, phase = ?, error = COALESCE(?, error),
+               finished_at = COALESCE(?, finished_at), updated_at = ? WHERE attempt_id = ?""",
+            (status, phase, error, finished_at, datahub_now_text(), attempt["attempt_id"]),
+        )
+
+    def record_ingested_batch(
+        self, conn: sqlite3.Connection, ingestion_job_id: str, rows: int, now: str,
+    ) -> None:
+        cursor = conn.execute(
+            """
+            UPDATE ingestion_jobs
+            SET status = CASE WHEN status = 'delivering' THEN status ELSE 'running' END,
+                message_received = message_received + 1, row_count = row_count + ?, updated_at = ?
+            WHERE ingestion_job_id = ? AND status NOT IN ('succeeded','partial','failed','cancelled')
+            """,
+            (rows, now, ingestion_job_id),
+        )
+        if cursor.rowcount:
+            job = conn.execute(
+                "SELECT status FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,),
+            ).fetchone()
+            self._update_current_attempt(conn, ingestion_job_id, job["status"], batch_committed=True)
 
     def list_job_attempts(self, ingestion_job_id: str) -> list[dict[str, Any]]:
         return self._get_rows(

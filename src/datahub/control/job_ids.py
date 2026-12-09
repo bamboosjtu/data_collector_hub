@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
-from src.datahub.core.specs import CommandSpec
+from src.datahub.contracts.specs import CommandSpec
 
 
 def new_producer_job_id(command_name: str, params: dict[str, Any], command: CommandSpec | None = None) -> str:
