@@ -343,3 +343,90 @@ class TestResolvePlanParams:
 
     def test_non_placeholder_string_unchanged(self):
         assert resolve_plan_params("hello") == "hello"
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_run_creation_rolls_back_with_steps(plan_service, store, index):
+    import sqlite3
+    from contextlib import closing
+
+    plan_service.seed_default_plans()
+    with closing(store.connect()) as conn, conn:
+        conn.execute(f"""CREATE TRIGGER no_step BEFORE INSERT ON scheduled_run_steps
+                        WHEN NEW.step_order={index} BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+        plan_service.run_plan_now("test_daily")
+    assert not store.list_scheduled_runs()
+    assert not store._get_rows("SELECT * FROM scheduled_run_steps", ())
+
+
+def test_incomplete_legacy_run_cannot_resume(plan_service, store):
+    plan_service.seed_default_plans()
+    store.create_scheduled_run(run_id="old", plan_name="test_daily", status="failed", trigger_source="api")
+    store.create_scheduled_run_step(run_id="old", step_order=0, command_name="test_command_0", params_json="{}")
+    with pytest.raises(CollectionPlanError, match="legacy steps"):
+        plan_service.resume_run("old")
+    assert store.get_scheduled_run("old")["status"] == "failed"
+
+
+@pytest.mark.parametrize("prior", ["running", "succeeded", "failed"])
+def test_resume_reconciles_previous_job(store, mock_job_service, prior):
+    svc = CollectionPlanService(store=store, job_service=mock_job_service, plans=(_plan(step_count=1),))
+    svc.seed_default_plans()
+    store.create_ingestion_job(ingestion_job_id="first", producer_job_id="dl", job_type="test_command_0", params={})
+    store.mark_job("first", status=prior)
+    mock_job_service.submit_command.return_value = JobResult("first", "accepted")
+    svc._wait_for_job_terminal = MagicMock(return_value=("failed", True))
+    run_id = svc.run_plan_now("test_daily").run_id
+    assert _wait_for_run(store, run_id)["status"] == "failed"
+    mock_job_service.submit_command.reset_mock()
+    mock_job_service.submit_command.return_value = JobResult("second", "accepted")
+    svc._wait_for_job_terminal = MagicMock(return_value=("succeeded", False))
+    svc.resume_run(run_id)
+    assert _wait_for_run(store, run_id)["status"] == "succeeded"
+    assert mock_job_service.submit_command.call_count == int(prior == "failed")
+    assert svc.get_run_steps(run_id)[0]["job_id"] == ("second" if prior == "failed" else "first")
+    with pytest.raises(CollectionPlanError, match="succeeded"):
+        svc.resume_run(run_id)
+
+
+def test_resume_and_new_run_are_mutually_exclusive(plan_service, store, monkeypatch):
+    import threading
+
+    plan_service.seed_default_plans()
+    for name in ["a", "b"]:
+        assert store.create_scheduled_run_if_no_running(
+            run_id=name, plan_name="test_daily", trigger_source="api", steps=[("cmd", "{}", True)],
+        )
+        store.update_scheduled_run(name, status="failed", error="failed")
+    start = MagicMock()
+    monkeypatch.setattr(threading.Thread, "start", start)
+    plan_service.resume_run("a")
+    assert store.get_scheduled_run("a")["finished_at"] is None
+    assert store.get_scheduled_run("a")["error"] is None
+    for name in ["a", "b"]:
+        with pytest.raises(CollectionPlanError):
+            plan_service.resume_run(name)
+    with pytest.raises(CollectionPlanError):
+        plan_service.run_plan_now("test_daily")
+    assert start.call_count == 1
+    assert [r["run_id"] for r in store.running_scheduled_runs()] == ["a"]
+
+
+def test_scheduler_seeds_due_time_and_recovers_stale_run_before_overlap(store, mock_job_service):
+    from contextlib import closing
+
+    svc = CollectionPlanService(store=store, job_service=mock_job_service, plans=(_plan(enabled=True),))
+    svc.seed_default_plans()
+    assert svc.get_plan("test_daily")["next_run_at"].endswith("02:00:00")
+    store.update_plan_next_run("test_daily", "2000-01-01 02:00:00")
+    store.create_scheduled_run(run_id="orphan", plan_name="test_daily", trigger_source="scheduler")
+    svc.scheduler_tick()
+    assert len(svc.list_runs()) == 1
+    with closing(store.connect()) as conn, conn:
+        conn.execute("UPDATE scheduled_runs SET updated_at='2000-01-01 00:00:00'")
+    svc._wait_for_job_terminal = MagicMock(return_value=("succeeded", False))
+    svc.scheduler_tick()
+    assert store.get_scheduled_run("orphan")["status"] == "failed"
+    new_run, = [r for r in svc.list_runs() if r["run_id"] != "orphan"]
+    assert _wait_for_run(store, new_run["run_id"])["status"] == "succeeded"

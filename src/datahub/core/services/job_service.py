@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.error import URLError
 from uuid import uuid4
 
 from src.datahub.contracts.collector import ConnectorClient
-from src.datahub.contracts.specs import PluginSpec
+from src.datahub.contracts.specs import CommandSpec, PluginSpec
 from src.datahub.control.job_ids import new_producer_job_id
-from src.datahub.control.job_state import FanoutClaim
+from src.datahub.control.job_state import FanoutClaim, observed_status
 from src.datahub.core.services.child_retry import retry_failed_children as retry_failed_children_impl
 from src.datahub.core.services.job_types import (
     RETRYABLE_STATUSES,
@@ -69,6 +70,7 @@ class JobService:
         parent_job_id: str | None = None,
         retry_of_job_id: str | None = None,
         fanout_claim: FanoutClaim | None = None,
+        scheduled_step_id: int | None = None,
     ) -> JobResult:
         """Submit a command for execution.
 
@@ -112,6 +114,8 @@ class JobService:
             raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no handler")
 
         claim_args = {"fanout_claim": fanout_claim} if fanout_claim is not None else {}
+        if scheduled_step_id is not None:
+            claim_args["scheduled_step_id"] = scheduled_step_id
         created = self._store.create_ingestion_job(
             ingestion_job_id=ingestion_job_id,
             producer_job_id=producer_job_id,
@@ -126,8 +130,29 @@ class JobService:
         if created is False:
             raise JobServiceError("fanout_claim_lost", f"claim expired for {command_name}")
 
-        if trigger_type == "plugin_handler":
-            self._store.mark_job(ingestion_job_id, status="running")
+        return self._dispatch(ingestion_job_id, producer_job_id, command, plugin, params, fanout_claim)
+
+    def _dispatch(
+        self,
+        ingestion_job_id: str,
+        producer_job_id: str,
+        command: CommandSpec,
+        plugin: PluginSpec,
+        params: dict[str, Any],
+        fanout_claim: FanoutClaim | None,
+    ) -> JobResult:
+        """Submit an already persisted attempt. Only that attempt may observe the reply."""
+        command_name = command.name
+        guard = {"expected_producer_job_id": producer_job_id, "expected_statuses": ("triggering",)}
+
+        def current_result() -> JobResult:
+            job = self._store.get_job(ingestion_job_id)
+            return JobResult(ingestion_job_id, job["status"], job["downloader_job_id"])
+
+        if command.trigger.get("type") == "plugin_handler":
+            handler_path = command.trigger.get("handler")
+            if not self._store.mark_job(ingestion_job_id, status="running", **guard):
+                return current_result()
             try:
                 handler = load_plugin_handler(handler_path, plugin_name=plugin.name)
                 ctx = build_handler_context(
@@ -144,7 +169,8 @@ class JobService:
                 )
                 run_handler_async(handler, ctx)
             except Exception as exc:
-                self._store.mark_job(ingestion_job_id, status="failed", error=str(exc))
+                self._store.mark_job(ingestion_job_id, status="failed", error=str(exc),
+                                     expected_producer_job_id=producer_job_id, expected_statuses=("running",))
                 raise JobServiceError("plugin_handler_failed", str(exc), ingestion_job_id=ingestion_job_id) from exc
 
             return JobResult(
@@ -155,12 +181,12 @@ class JobService:
 
         client = self._trigger_clients.get(plugin.name)
         if client is None:
-            self._store.mark_job(ingestion_job_id, status="failed", error="no external trigger connector configured")
+            self._store.mark_job(ingestion_job_id, status="failed", error="no external trigger connector configured", **guard)
             raise JobServiceError("no_connector", f"no connector configured for command {command_name}", ingestion_job_id=ingestion_job_id)
 
         downloader_job_type = command.trigger.get("job_type")
         if not downloader_job_type:
-            self._store.mark_job(ingestion_job_id, status="failed", error="command trigger has no job_type")
+            self._store.mark_job(ingestion_job_id, status="failed", error="command trigger has no job_type", **guard)
             raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no job_type", ingestion_job_id=ingestion_job_id)
 
         callback_url = f"{self._callback_base_url}/ingestion/v1/table-batches"
@@ -173,26 +199,27 @@ class JobService:
                 callback_headers=self._callback_headers,
             )
         except Exception as exc:
-            if fanout_claim is not None:
-                # The producer may have accepted the request. The poller can
-                # reconcile this attempt using its persisted producer job ID.
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if fanout_claim is not None or isinstance(reason, (TimeoutError, ConnectionResetError, BrokenPipeError)):
+                # Do not resubmit a potentially accepted request. The poller
+                # reconciles it using the ID persisted before the external call.
                 logger.warning("submission result unknown for %s: %s", producer_job_id, exc)
-                return JobResult(ingestion_job_id, "triggering", producer_job_id)
-            self._store.mark_job(ingestion_job_id, status="failed", error=str(exc))
+                return current_result()
+            if not self._store.mark_job(ingestion_job_id, status="failed", error=str(exc), **guard):
+                return current_result()
             raise JobServiceError("external_sync_failed", str(exc), ingestion_job_id=ingestion_job_id) from exc
 
-        attempt_guard = (
-            {"expected_producer_job_id": producer_job_id, "expected_statuses": ("triggering",)}
-            if fanout_claim is not None else {}
-        )
-        self._store.mark_job(
-            ingestion_job_id, status=str(response.get("status") or "accepted"), producer_status=response, **attempt_guard,
-        )
-        return JobResult(
-            ingestion_job_id=ingestion_job_id,
-            status=response.get("status", "accepted"),
-            downloader_job_id=producer_job_id,
-        )
+        status = str(response.get("status") or "accepted")
+        if status in ("succeeded", "partial", "failed", "cancelled"):
+            current = self._store.get_job(ingestion_job_id)
+            status = observed_status(status, response.get("sealed_message_count"), (current or {}).get("message_received") or 0)
+            guard["expected_statuses"] = ("triggering", "accepted", "submitted", "running", "delivering")
+        error = (response.get("current_message") or response.get("error")) if status in ("failed", "partial") else None
+        if not self._store.mark_job(
+            ingestion_job_id, status=status, producer_status=response, error=error, **guard,
+        ):
+            return current_result()
+        return JobResult(ingestion_job_id, status, producer_job_id)
 
     def get_job_detail(self, ingestion_job_id: str) -> dict[str, Any] | None:
         """Get job detail by ingestion_job_id.
@@ -202,7 +229,10 @@ class JobService:
         """
         return self._store.get_job(ingestion_job_id)
 
-    def retry_job(self, ingestion_job_id: str, *, source: str = "retry", reason: str = "manual") -> JobResult:
+    def retry_job(
+        self, ingestion_job_id: str, *, source: str = "retry", reason: str = "manual",
+        fanout_claim: FanoutClaim | None = None,
+    ) -> JobResult:
         """Retry a failed job in-place using the same ingestion_job_id.
 
         Only jobs in a failed terminal state (failed / partial / cancelled) can be retried.
@@ -248,12 +278,22 @@ class JobService:
         if command is None or plugin is None:
             raise JobServiceError("unknown_command", f"command {command_name} not found")
 
+        if command.trigger.get("type") == "plugin_handler" and self._store.get_fanout_run(ingestion_job_id):
+            raise JobServiceError("fanout_retry_required", "use retry-failed-children on this fan-out parent")
+        parent_id = original.get("parent_job_id")
+        if parent_id and fanout_claim is None and self._store.get_fanout_run(parent_id):
+            raise JobServiceError(
+                "fanout_retry_required", f"use retry-failed-children on parent {parent_id}", ingestion_job_id=parent_id,
+            )
+
         producer_job_id = new_producer_job_id(command_name, params, command)
         reopened = self._store.reopen_job_for_retry(
             ingestion_job_id,
             new_downloader_job_id=producer_job_id,
             params_json=json.dumps(params, ensure_ascii=False),
             source=source,
+            expected_producer_job_id=original.get("downloader_job_id"),
+            fanout_claim=fanout_claim,
         )
 
         # Concurrent protection: if reopen failed, another retry may have already started
@@ -273,71 +313,8 @@ class JobService:
                 ingestion_job_id=ingestion_job_id,
             )
 
-        # Trigger execution with stripped params
-        trigger_type = command.trigger.get("type", "downloader_sync")
-        business_params = strip_internal_params(params)
-
-        if trigger_type == "plugin_handler":
-            handler_path = command.trigger.get("handler")
-            if not handler_path:
-                self._store.mark_job(ingestion_job_id, status="failed", error="no handler")
-                raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no handler")
-
-            self._store.mark_job(ingestion_job_id, status="running")
-            try:
-                handler = load_plugin_handler(handler_path, plugin_name=plugin.name)
-                ctx = build_handler_context(
-                    store=self._store,
-                    plugins=self._plugins,
-                    trigger_clients=self._trigger_clients,
-                    ingestion_job_id=ingestion_job_id,
-                    callback_base_url=self._callback_base_url,
-                    callback_headers=self._callback_headers,
-                    params=business_params,
-                    command=command,
-                    plugin=plugin,
-                    job_service=self,
-                )
-                run_handler_async(handler, ctx)
-            except Exception as exc:
-                self._store.mark_job(ingestion_job_id, status="failed", error=str(exc))
-                raise JobServiceError("plugin_handler_failed", str(exc), ingestion_job_id=ingestion_job_id) from exc
-
-            return JobResult(
-                ingestion_job_id=ingestion_job_id,
-                status="running",
-                message="plugin_handler retry started in background",
-            )
-
-        # Default: downloader_sync trigger
-        client = self._trigger_clients.get(plugin.name)
-        if client is None:
-            self._store.mark_job(ingestion_job_id, status="failed", error="no external trigger connector configured")
-            raise JobServiceError("no_connector", f"no connector configured for command {command_name}", ingestion_job_id=ingestion_job_id)
-
-        downloader_job_type = command.trigger.get("job_type")
-        if not downloader_job_type:
-            self._store.mark_job(ingestion_job_id, status="failed", error="command trigger has no job_type")
-            raise JobServiceError("invalid_trigger", f"command {command_name} trigger has no job_type", ingestion_job_id=ingestion_job_id)
-
-        callback_url = f"{self._callback_base_url}/ingestion/v1/table-batches"
-        try:
-            response = client.sync(
-                producer_job_id=producer_job_id,
-                job_type=downloader_job_type,
-                params=business_params,
-                callback_url=callback_url,
-                callback_headers=self._callback_headers,
-            )
-        except Exception as exc:
-            self._store.mark_job(ingestion_job_id, status="failed", error=str(exc))
-            raise JobServiceError("external_sync_failed", str(exc), ingestion_job_id=ingestion_job_id) from exc
-
-        self._store.mark_job(ingestion_job_id, status=str(response.get("status") or "accepted"), producer_status=response)
-        return JobResult(
-            ingestion_job_id=ingestion_job_id,
-            status=response.get("status", "accepted"),
-            downloader_job_id=producer_job_id,
+        return self._dispatch(
+            ingestion_job_id, producer_job_id, command, plugin, strip_internal_params(params), fanout_claim,
         )
 
     def retry_failed_children(
@@ -348,15 +325,13 @@ class JobService:
         source: str = "retry",
     ) -> dict[str, Any]:
         """Retry failed/skipped children of a fan-out parent job in-place."""
-        return retry_failed_children_impl(
-            self,
-            parent_job_id,
-            item_indexes,
-            source=source,
-            find_command=find_command,
-            find_plugin_for_job=find_plugin_for_job,
-            new_producer_job_id=new_producer_job_id,
-            load_plugin_handler=load_plugin_handler,
-            build_handler_context=build_handler_context,
-            run_handler_async=run_handler_async,
-        )
+        run = self._store.get_fanout_run(parent_job_id)
+        if not run:
+            raise JobServiceError("not_fanout_parent", f"job {parent_job_id} is not a fanout parent")
+        plugin = find_plugin_for_job(self._plugins, run["child_command"])
+        if plugin is None:
+            raise JobServiceError("unknown_command", f"unknown child command {run['child_command']}")
+        command = find_command(self._plugins, run["child_command"])
+        if command.trigger.get("type") != "plugin_handler" and plugin.name not in self._trigger_clients:
+            raise JobServiceError("no_connector", "no connector configured for child retry")
+        return retry_failed_children_impl(self._store, parent_job_id, item_indexes, source=source)

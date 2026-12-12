@@ -108,7 +108,7 @@ item 终态更新在一个 tick 内批量提交；submission/retry 即时提交�
 
 ### 3.5 计划
 
-插件 `plans` seed 到 `scheduled_plans`，默认 disabled。scheduler tick 检查 `next_run_at`，触发 run；run 创建使用 `BEGIN IMMEDIATE` 原子去重，避免并发触发两次。
+插件 `plans` 首次写入 `scheduled_plans`，默认关闭。启用的每日计划初始化下次执行时间。scheduler tick 先清理过期心跳，再检查 `next_run_at`。创建和续跑均使用 `BEGIN IMMEDIATE` 保证同计划互斥。新 run 和所有已解析步骤一次提交，步骤绑定与 job 创建也在同一事务。续跑核对步骤完整性，复用仍在执行或已成功的 job。
 
 长步骤等待时每轮询刷新 run 心跳；应用关闭时返回 `cancelled`，避免被 stale 清理误判。
 
@@ -191,7 +191,7 @@ tables:
 
 ## 6. 安全
 
-- API key 存 hash；scope：`admin`、`ingestion`、`query`。
+- API key 存 hash。admin 包含 query 权限，所有 ingestion 写请求均须单独授予 ingestion。
 - 远端请求 fail-closed：缺失/无效 401，scope 不足 403。
 - **本机 ops 例外**：`/ops` 仅 loopback，成功后下发 HttpOnly 本机 cookie；只有 loopback + cookie 的 admin/query 免 key；ingestion 始终需要 key。
 - `run.py` 默认监听 `127.0.0.1`；对外部署需显式指定主机并依赖 key。

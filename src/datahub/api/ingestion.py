@@ -35,6 +35,7 @@ _ERROR_STATUS_MAP: dict[str, int] = {
     "job_not_found": 404,
     "no_command": 422,
     "job_not_retryable": 409,
+    "fanout_retry_required": 409,
     "retry_already_started": 409,
     "not_fanout_parent": 404,
     "no_failed_children": 409,
@@ -147,7 +148,7 @@ def build_ingestion_router(
                 admission.release()
         if result["status"] in {"failed", "conflict"}:
             logger.error("ingest_table_batch returned %s: %s", result["status"], result)
-            code = status.HTTP_409_CONFLICT if result["status"] == "conflict" else status.HTTP_422_UNPROCESSABLE_ENTITY
+            code = status.HTTP_409_CONFLICT if result["status"] == "conflict" else 422
             if result.get("error_code") == "storage_error":
                 code = status.HTTP_500_INTERNAL_SERVER_ERROR
             raise HTTPException(status_code=code, detail=result)
@@ -279,7 +280,10 @@ def build_ingestion_router(
             result = _job_service.retry_job(ingestion_job_id)
         except JobServiceError as exc:
             status_code = _error_status(exc.error_code)
-            raise HTTPException(status_code=status_code, detail={"error": exc.error_code, "message": exc.message}) from exc
+            detail = {"error": exc.error_code, "message": exc.message}
+            if exc.error_code == "fanout_retry_required":
+                detail["parent_job_id"] = exc.ingestion_job_id or ingestion_job_id
+            raise HTTPException(status_code=status_code, detail=detail) from exc
         resp: dict[str, Any] = {"ingestion_job_id": result.ingestion_job_id, "status": result.status}
         if result.downloader_job_id:
             resp["downloader_job_id"] = result.downloader_job_id

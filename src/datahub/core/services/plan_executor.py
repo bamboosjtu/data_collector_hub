@@ -35,7 +35,7 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
     run_error = None
     failed = False
 
-    step_rows = service._store.get_scheduled_run_steps(run_id)
+    step_rows = service.checked_steps(run_id)
     for step_row in step_rows:
         step_id = step_row["id"]
         command_name = step_row["command_name"]
@@ -53,17 +53,24 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
             )
             continue
 
-        # Mark step running and heartbeat the run.
-        service._store.start_scheduled_run_step(step_id)
+        # A wait timeout or shutdown does not cancel a producer dispatch.
+        job_id = step_row["job_id"]
+        if job_id:
+            prior = service._store.get_job(job_id)
+            if not prior:
+                raise RuntimeError(f"cannot reconcile missing job {job_id}")
+            if prior["status"] in ("failed", "partial", "cancelled"):
+                job_id = None
+        service._store.start_scheduled_run_step(step_id, job_id=job_id)
         service._store.update_scheduled_run(run_id, status="running")
 
         try:
-            job_result = service._job_service.submit_command(
-                command_name, params, source=source,
-            )
-            service._store.update_scheduled_run_step(
-                step_id, job_id=job_result.ingestion_job_id,
-            )
+            if not job_id:
+                job_result = service._job_service.submit_command(
+                    command_name, params, source=source, scheduled_step_id=step_id,
+                )
+                job_id = job_result.ingestion_job_id
+                service._store.update_scheduled_run_step(step_id, job_id=job_id)
         except JobServiceError as exc:
             service._store.update_scheduled_run_step(
                 step_id, status="failed", error=exc.message,
@@ -84,12 +91,12 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
                 step_timeout = step_cfg[step_idx].get("wait_timeout_seconds", plan_timeout)
 
             step_status, is_timeout = service._wait_for_job_terminal(
-                job_result.ingestion_job_id,
+                job_id,
                 timeout=step_timeout,
                 poll_interval=plan_poll_interval,
                 heartbeat=lambda: service._store.update_scheduled_run(run_id, status="running"),
             )
-            job_detail = service._store.get_job(job_result.ingestion_job_id)
+            job_detail = service._store.get_job(job_id)
             step_error = job_detail.get("error") if job_detail else None
 
             if is_timeout:
@@ -131,9 +138,8 @@ def _execute_plan_run_impl(service: Any, run_id: str, plan_name: str, source: st
         if current_plan and not current_plan.get("next_run_at"):
             next_run_at = service._compute_next_daily_run(plan)
 
-    if run_status == "succeeded" and any(
-        step["status"] != "succeeded" for step in service._store.get_scheduled_run_steps(run_id)
-    ):
+    final_steps = service.checked_steps(run_id)
+    if run_status == "succeeded" and any(step["status"] != "succeeded" for step in final_steps):
         run_status = "failed"
         run_error = "plan has unfinished steps"
 

@@ -148,6 +148,7 @@ def create_app(
             handles.append((stop_event, thread))
             logger.info("status poller started (interval=5s, stale_threshold=1800s)")
 
+        if clients or any(cmd.trigger.get("type") == "plugin_handler" for p in plugins for cmd in p.commands):
             stop_event, thread = start_fanout_scheduler(
                 active_store,
                 clients,
@@ -189,11 +190,19 @@ def create_app(
 
     app = FastAPI(title="DataCollectorHub MVP", version="1.0.0", lifespan=lifespan)
 
+    def time_headers() -> dict[str, str]:
+        return {"X-DataHub-Timezone": datahub_timezone_name(), "X-DataHub-Time-Format": "local-wall-clock"}
+
+    @app.exception_handler(Exception)
+    async def internal_error(request: Request, exc: Exception):
+        # Starlette's outer error middleware handles uncaught exceptions after
+        # the regular HTTP middleware has unwound. It re-raises for logging.
+        return JSONResponse({"detail": "Internal Server Error"}, status_code=500, headers=time_headers())
+
     @app.middleware("http")
     async def add_timezone_header(request: Request, call_next):
         response = await call_next(request)
-        response.headers["X-DataHub-Timezone"] = datahub_timezone_name()
-        response.headers["X-DataHub-Time-Format"] = "local-wall-clock"
+        response.headers.update(time_headers())
         return response
 
     app.state.settings = active_settings

@@ -157,7 +157,7 @@ class TestHandlerCreatesSchedulerState:
     def test_project_handler_creates_run(self):
         store = _make_store()
         project_rows = [{"prjCode": "P001"}, {"prjCode": "P002"}, {"prjCode": "P003"}]
-        store.query_table = MagicMock(return_value=project_rows)
+        store.iter_table_rows = MagicMock(return_value=project_rows)
         plugins = _make_plugins("refresh_substations_for_project")
         client = _make_client()
         command = _make_command(name="refresh_substations_for_current_plan_projects", max_concurrency=5)
@@ -176,7 +176,7 @@ class TestHandlerCreatesSchedulerState:
 
     def test_empty_projects_succeeds_immediately(self):
         store = _make_store()
-        store.query_table = MagicMock(return_value=[])
+        store.iter_table_rows = MagicMock(return_value=[])
         plugins = _make_plugins("refresh_substations_for_project")
         client = _make_client()
         command = _make_command(name="refresh_substations_for_current_plan_projects")
@@ -335,7 +335,7 @@ class TestSchedulerCircuitBreaker:
             scheduler_id="test-scheduler",
         )
 
-        mark_kwargs = store.mark_job.call_args[1]
+        mark_kwargs = store.close_fanout_run.call_args[1]
         assert mark_kwargs["status"] == "failed"
         assert mark_kwargs["result"]["circuit_opened"] is True
         assert "circuit breaker" in mark_kwargs["error"]
@@ -356,8 +356,8 @@ class TestSchedulerCloseParent:
         _close_fanout_parent(store, "ing_test_001", stats, run)
 
         store.close_fanout_run.assert_called_once()
-        store.mark_job.assert_called_once()
-        mark_kwargs = store.mark_job.call_args[1]
+        store.mark_job.assert_not_called()
+        mark_kwargs = store.close_fanout_run.call_args[1]
         assert mark_kwargs["status"] == "succeeded"
 
     def test_mixed_results_closes_as_partial(self):
@@ -368,7 +368,7 @@ class TestSchedulerCloseParent:
 
         _close_fanout_parent(store, "ing_test_001", stats, run)
 
-        mark_kwargs = store.mark_job.call_args[1]
+        mark_kwargs = store.close_fanout_run.call_args[1]
         assert mark_kwargs["status"] == "partial"
 
     def test_all_failed_closes_as_failed(self):
@@ -379,7 +379,7 @@ class TestSchedulerCloseParent:
 
         _close_fanout_parent(store, "ing_test_001", stats, run)
 
-        mark_kwargs = store.mark_job.call_args[1]
+        mark_kwargs = store.close_fanout_run.call_args[1]
         assert mark_kwargs["status"] == "failed"
         assert mark_kwargs["error"] is not None
 
@@ -391,7 +391,7 @@ class TestSchedulerCloseParent:
 
         _close_fanout_parent(store, "ing_test_001", stats, run)
 
-        mark_kwargs = store.mark_job.call_args[1]
+        mark_kwargs = store.close_fanout_run.call_args[1]
         assert mark_kwargs["status"] == "partial"
         assert "circuit breaker" in (mark_kwargs.get("error") or "")
 
@@ -921,7 +921,7 @@ class TestFanoutRetryBaseline:
 
         assert row["status"] == "pending"
         assert row["retry_count"] == 1
-        assert row["child_job_id"] is None
+        assert row["child_job_id"] == "child_001"
         assert row["next_attempt_at"] is not None
 
     def test_max_concurrency_capacity_not_weakened(self):

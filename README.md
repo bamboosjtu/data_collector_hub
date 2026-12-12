@@ -73,7 +73,7 @@ curl http://localhost:8000/health/ready
 uv run python scripts/create_api_key.py --name bootstrap-admin --scopes admin
 ```
 
-后续可通过 `POST /admin/api-keys` 创建 query/ingestion key。
+后续可通过 `POST /admin/api-keys` 创建 query/ingestion key。仅有 `admin` 的 key 可以管理和查询，触发、重试、入库必须显式授予 `ingestion`。升级前请核对 producer 和 CLI 使用的 key。
 
 ### 3. 启动 producer
 
@@ -116,6 +116,7 @@ uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 - `GET /ops` 仅 loopback；成功后下发 HttpOnly 本机 cookie。
 - 仅“loopback + 本机 cookie”的 admin/query API 免 key；远端/无 cookie 必须 `X-API-Key`。
 - ingestion API 始终需要 `ingestion` scope，不享受本机免认证。
+- 在 `/ops` 的 Ingestion key 输入框中填入有该权限的 key 后可触发和重试。密钥只在当前页面使用，清除或离开页面后需重新输入。
 - 缺失/无效 key → 401；scope 不足 → 403。
 
 主要端点：
@@ -130,8 +131,8 @@ uv run python scripts/mvp_smoke_check.py --api-key dev-admin-key
 | `GET /ingestion/v1/jobs/{id}/attempts` | admin | JobAttempt 历史 |
 | `GET /ingestion/v1/fanout-runs` | admin | fan-out run 列表 |
 | `GET /ingestion/v1/jobs/{id}/fanout` | admin | fan-out 详情 |
-| `POST /ingestion/v1/jobs/{id}/retry` | ingestion | 原地重试 |
-| `POST /ingestion/v1/jobs/{id}/retry-failed-children` | ingestion | 重试失败子项 |
+| `POST /ingestion/v1/jobs/{id}/retry` | ingestion | 普通任务原地重试。已绑定 fan-out 的父子任务返回 409 和父任务 ID |
+| `POST /ingestion/v1/jobs/{id}/retry-failed-children` | ingestion | 从父任务重试失败子项，可传 `item_indexes`。202 返回 `queued` 排队数、`submitted=0` 和 `skipped` 跳过数 |
 | `POST /ingestion/v1/table-batches` | ingestion | TableBatch 回调 |
 | `GET /ingestion/v1/messages` | admin | 消息审计；`include_payload=true` 才返回原始载荷 |
 | `GET /ingestion/v1/table-writes` | admin | 写入审计 |
@@ -205,7 +206,7 @@ tables:
 {"snapshot_complete": true, "snapshot_id": "..."}
 ```
 
-空 `replace_scope` 可用 `snapshot_complete=true` 或显式的单片 `part_index=part_count=1` 声明完整。producer 须在提交前汇总多片快照。
+每个表须显式提供 `rows` 列表。清空范围时发送 `rows: []`，并用 `snapshot_complete=true` 或显式单片 `part_index=part_count=1` 声明完整。producer 须在提交前汇总多片快照。显式 `unknown_fields` 或兼容列 `extra` 应为对象，原始响应封装字段会被过滤。
 - `query_filters` 列建议声明 `indexes`。
 - 插件目录隔离加载；坏插件默认跳过并在 `/health/ready` 报告；`DATAHUB_STRICT_PLUGINS=1` 恢复 fail-fast。
 - 插件变更不支持热应用，必须重启。
@@ -233,6 +234,8 @@ tables:
 - SQLite WAL，`busy_timeout=30s`，`synchronous=NORMAL`，每操作独立连接。
 - 入库使用 `BEGIN IMMEDIATE`，幂等判断和业务表写入在同一事务。
 - `payload_hash` 是 producer 幂等标识；服务端另算 `content_hash` 检测重试内容漂移，两者不要求相等。
+- 消息 ID 与幂等键双向绑定。同一消息重投须保留 producer job、采集 run、数据集和范围标识。新的 attempt 使用新的消息 ID 及幂等键。身份不符返回 409，已成功消息原样重放仍返回 `duplicate_accepted`。
+- fan-out 的手动和自动重试统一排队，调度器按并发上限、冷却和熔断状态派发，已有的子任务保留 ID 并增加 attempt。
 - fan-out tick 的 item 终态更新按 tick 批量提交；submission/retry 即时提交。
 - 应用层写队列尚未实现；极端并发下仍可能排队。
 - 失败消息原始 payload 默认保留 30 天，启动时清理；成功消息会清空原始 payload。

@@ -89,6 +89,7 @@ class ScheduleStoreMixin:
         run_id: str,
         plan_name: str,
         trigger_source: str,
+        steps: list[tuple[str, str, bool]] | None = None,
     ) -> bool:
         """Atomically create a running run unless one already exists for the plan."""
         now = datahub_now_text()
@@ -103,15 +104,49 @@ class ScheduleStoreMixin:
                     conn.rollback()
                     return False
                 conn.execute(
-                    """INSERT INTO scheduled_runs(run_id, plan_name, trigger_source, status, started_at, created_at, updated_at)
-                       VALUES (?, ?, ?, 'running', ?, ?, ?)""",
-                    (run_id, plan_name, trigger_source, now, now, now),
+                    """INSERT INTO scheduled_runs(run_id, plan_name, trigger_source, status, expected_steps,
+                                                  started_at, created_at, updated_at)
+                       VALUES (?, ?, ?, 'running', ?, ?, ?, ?)""",
+                    (run_id, plan_name, trigger_source, len(steps) if steps is not None else None, now, now, now),
                 )
+                if steps:
+                    conn.executemany(
+                        """INSERT INTO scheduled_run_steps(run_id, step_order, command_name, params_json,
+                                   status, wait_for_terminal, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                        [(run_id, idx, cmd, params, wait, now, now) for idx, (cmd, params, wait) in enumerate(steps)],
+                    )
                 conn.commit()
                 return True
             except Exception:
                 conn.rollback()
                 raise
+
+    def resume_scheduled_run(self, run_id: str, expected_steps: int) -> bool:
+        with closing(self.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            result = conn.execute(
+                """UPDATE scheduled_runs SET status='running', error=NULL, finished_at=NULL,
+                          result_json=NULL, updated_at=?, expected_steps=?
+                   WHERE run_id=? AND status IN ('failed','cancelled','partial')
+                     AND NOT EXISTS (SELECT 1 FROM scheduled_runs other
+                                     WHERE other.plan_name=scheduled_runs.plan_name AND other.status='running')""",
+                (datahub_now_text(), expected_steps, run_id),
+            )
+            return result.rowcount == 1
+
+    def running_scheduled_runs(self) -> list[dict[str, Any]]:
+        return self._get_rows("SELECT * FROM scheduled_runs WHERE status='running'", ())
+
+    def expire_scheduled_run(self, run_id: str, cutoff: str) -> bool:
+        with closing(self.connect()) as conn, conn:
+            now = datahub_now_text()
+            return conn.execute(
+                """UPDATE scheduled_runs SET status='failed', error='stale run: heartbeat expired',
+                          finished_at=?, updated_at=?
+                   WHERE run_id=? AND status='running' AND COALESCE(updated_at, started_at) < ?""",
+                (now, now, run_id, cutoff),
+            ).rowcount == 1
 
     def update_scheduled_run(
         self,
@@ -122,7 +157,7 @@ class ScheduleStoreMixin:
         error: str | None = None,
     ) -> None:
         with closing(self.connect()) as conn, conn:
-            finished = datahub_now_text() if status and status in ("succeeded", "partial", "failed", "skipped") else None
+            finished = datahub_now_text() if status in ("succeeded", "partial", "failed", "skipped", "cancelled") else None
             conn.execute(
                 """UPDATE scheduled_runs
                    SET status = COALESCE(?, status),
@@ -172,15 +207,15 @@ class ScheduleStoreMixin:
                 (run_id, step_order, command_name, params_json, status, wait_for_terminal, now, now),
             )
 
-    def start_scheduled_run_step(self, step_id: int) -> None:
+    def start_scheduled_run_step(self, step_id: int, *, job_id: str | None = None) -> None:
         now = datahub_now_text()
         with closing(self.connect()) as conn, conn:
             conn.execute(
                 """UPDATE scheduled_run_steps
-                   SET status = 'running', job_id = NULL, result_json = NULL, error = NULL,
+                   SET status = 'running', job_id = ?, result_json = NULL, error = NULL,
                        started_at = ?, finished_at = NULL, updated_at = ?
                    WHERE id = ?""",
-                (now, now, step_id),
+                (job_id, now, now, step_id),
             )
 
     def update_scheduled_run_step(
@@ -193,7 +228,7 @@ class ScheduleStoreMixin:
         error: str | None = None,
     ) -> None:
         with closing(self.connect()) as conn, conn:
-            finished = datahub_now_text() if status and status in ("succeeded", "partial", "failed", "skipped") else None
+            finished = datahub_now_text() if status in ("succeeded", "partial", "failed", "skipped", "cancelled") else None
             conn.execute(
                 """UPDATE scheduled_run_steps
                    SET status = COALESCE(?, status),

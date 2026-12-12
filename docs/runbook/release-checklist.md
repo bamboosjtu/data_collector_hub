@@ -15,8 +15,8 @@
 - [ ] `/health` 返回 ok
 - [ ] `/health/ready` 返回 ok，无 `plugin_failures`
 - [ ] `/ops` 只能从本机访问；远端访问 403
-- [ ] 本机 admin/query 免 key 可用；远端无 key 返回 401
-- [ ] ingestion 无 key 返回 401
+- [ ] 本机访问 /ops 后携带本机 cookie 可免 key 管理和查询，远端无 key 返回 401
+- [ ] ingestion 无 key 返回 401，仅 admin 的 key 返回 403，已核对 producer、CLI 和本机运维写权限
 
 ## 数据
 
@@ -29,6 +29,7 @@
 
 - [ ] 手动 run 计划成功
 - [ ] fan-out 子任务成功/失败路径已验证
+- [ ] 手工重试已核对 queued 数量、调度器并发上限及新 attempt 的回调归属
 - [ ] 计划 enabled 状态符合预期
 - [ ] scheduler 开关符合预期
 

@@ -194,15 +194,11 @@ def _project_fan_out(
         years = [datahub_current_year()]
 
     # 2. Query dcp_plan_year_project for each year
-    all_rows: list[dict[str, Any]] = []
-    for year in years:
-        rows = store.query_table("dcp_plan_year_project", {"year": year}, limit=10000)
-        all_rows.extend(rows)
-
-    if not all_rows:
-        logger.warning("project fan-out %s: no rows in dcp_plan_year_project for years=%s", child_command, years)
-        store.mark_job(parent_job_id, status="succeeded", result={"total": 0, "succeeded": 0, "failed": 0})
-        return {"total": 0, "succeeded": 0, "failed": 0}
+    all_rows = (
+        row for year in years
+        for row in store.iter_table_rows("dcp_plan_year_project", {"year": year}, tuple(params_mapping))
+    )
+    source_rows = 0
 
     # 3. Extract unique projectCodes — explicit dedup by projectCode
     # Same projectCode may appear across multiple years; tower/substation/line_section
@@ -214,6 +210,7 @@ def _project_fan_out(
     skipped_empty_project_code = 0
 
     for row in all_rows:
+        source_rows += 1
         # Read the source column (prjCode) value
         raw_values: dict[str, str] = {}
         for source_col in source_columns:
@@ -253,7 +250,7 @@ def _project_fan_out(
 
     logger.info("project fan-out %s: source_rows=%d, unique_projects=%d, duplicate_project_rows=%d, "
                 "skipped_empty_project_code=%d, years=%s, max_concurrency=%d",
-                child_command, len(all_rows), len(param_sets), duplicate_project_rows,
+                child_command, source_rows, len(param_sets), duplicate_project_rows,
                 skipped_empty_project_code, years, max_concurrency)
 
     # 3. Create fanout_run + fanout_items (single transaction)
@@ -274,7 +271,7 @@ def _project_fan_out(
         result={
             "fanout_scheduler": True,
             "total": len(param_sets),
-            "source_rows": len(all_rows),
+            "source_rows": source_rows,
             "unique_projects": len(param_sets),
             "duplicate_project_rows": duplicate_project_rows,
             "skipped_empty_project_code": skipped_empty_project_code,
@@ -287,7 +284,7 @@ def _project_fan_out(
         "fanout_scheduler": True,
         "status": "running",
         "total": len(param_sets),
-        "source_rows": len(all_rows),
+        "source_rows": source_rows,
         "unique_projects": len(param_sets),
         "duplicate_project_rows": duplicate_project_rows,
         "skipped_empty_project_code": skipped_empty_project_code,

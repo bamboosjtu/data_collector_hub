@@ -72,6 +72,30 @@ def test_primary_key_change_requires_migration(tmp_path):
         DataHubStore(path, _registry(2, changed)).init_schema()
 
 
+def test_relaxing_not_null_requires_explicit_migration(tmp_path):
+    from dataclasses import replace
+
+    path = tmp_path / "nullable.db"
+    base = _table()
+    strict = replace(base, columns={**base.columns, "value": ColumnSpec("value", "string", False)})
+    old = DataHubStore(path, _registry(1, strict))
+    old.init_schema()
+    with pytest.raises(SchemaMigrationError, match="nullability drift"):
+        DataHubStore(path, _registry(2, base)).init_schema()
+    assert old._get_row("SELECT schema_version FROM schema_versions WHERE active=1", ())["schema_version"] == "v1"
+
+
+def test_write_mode_switch_with_matching_indexes_requires_explicit_migration(tmp_path):
+    from dataclasses import replace
+
+    path = tmp_path / "replace.db"
+    old = DataHubStore(path, _registry(1, _table()))
+    old.init_schema()
+    with pytest.raises(SchemaMigrationError, match="write_mode"):
+        DataHubStore(path, _registry(2, replace(_table(), write_mode="replace_scope"))).init_schema()
+    old.init_schema()
+
+
 def test_write_mode_change_to_append_requires_migration(tmp_path):
     path = tmp_path / "append.db"
     DataHubStore(path, _registry(1, _table())).init_schema()

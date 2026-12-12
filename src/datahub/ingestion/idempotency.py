@@ -14,6 +14,11 @@ def classify(
     if not existing_message:
         return "new"
 
+    if existing_message["idempotency_key"] != payload["idempotency_key"]:
+        return "idempotency_conflict"
+    for key in ("downloader_job_id", "collect_run_id", "dataset_key", "scope_key"):
+        if existing_message.get(key) != payload.get(key):
+            return "message_identity_conflict"
     if existing_message["payload_hash"] != payload["payload_hash"]:
         return "payload_hash_conflict"
 

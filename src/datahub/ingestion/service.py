@@ -47,12 +47,10 @@ class IngestionService:
             validated = batch.writes
             content_hash = _content_hash(payload["dataset_key"], batch.fingerprint)
         except ValueError as exc:
-            self._record_failed_message(payload, str(exc), error_code=_error_code(str(exc)), content_hash=content_hash)
-            return self._error_response(message_id, str(exc))
+            return self._record_failure(payload, exc, content_hash)
         except Exception as exc:
             logger.exception("payload preparation failed for message %s", message_id)
-            self._record_failed_message(payload, str(exc), error_code="normalizer_error", content_hash=content_hash)
-            return self._failed_response(message_id, "normalizer_error", str(exc), status="failed")
+            return self._record_failure(payload, exc, content_hash, "normalizer_error")
 
         conn: sqlite3.Connection | None = None
         try:
@@ -64,7 +62,7 @@ class IngestionService:
                 if mode == "duplicate_accepted":
                     conn.commit()
                     return {"status": "duplicate_accepted", "message_id": message_id}
-                if mode in {"payload_hash_conflict", "idempotency_conflict"}:
+                if mode.endswith("_conflict"):
                     conn.rollback()
                     logger.warning(
                         "ingestion conflict for message %s (%s); existing message left unchanged",
@@ -138,13 +136,11 @@ class IngestionService:
                 }
         except ValueError as exc:
             _safe_rollback(conn)
-            self._record_failed_message(payload, str(exc), error_code=_error_code(str(exc)), content_hash=content_hash)
-            return self._error_response(message_id, str(exc))
+            return self._record_failure(payload, exc, content_hash)
         except Exception as exc:
             _safe_rollback(conn)
             logger.exception("ingestion failed for message %s", message_id)
-            self._record_failed_message(payload, str(exc), error_code="storage_error", content_hash=content_hash)
-            return self._failed_response(message_id, "storage_error", str(exc), status="failed")
+            return self._record_failure(payload, exc, content_hash, "storage_error")
 
     def _apply_normalizers(self, tables: list[dict]) -> list[dict]:
         """Expand tables using plugin normalizers before validation."""
@@ -154,6 +150,8 @@ class IngestionService:
         result: list[dict] = []
         for table_payload in tables:
             table_name = table_payload.get("table_name", "")
+            if not isinstance(table_payload.get("rows"), list):
+                raise ValueError(f"invalid_batch: {table_name} requires an explicit rows list")
             entry = self.normalizer_map.get(table_name)
             if entry is None:
                 result.append(table_payload)
@@ -168,7 +166,7 @@ class IngestionService:
                 result.append({
                     "table_name": item.get("table_name", ""),
                     "scope_values": item.get("scope_values", scope_values),
-                    "rows": item.get("rows") or [],
+                    "rows": item.get("rows"),
                 })
             logger.info("normalizer %s expanded %s -> %d output tables (%d input rows)",
                         normalizer.handler, table_name, len(expanded), len(rows))
@@ -257,7 +255,7 @@ class IngestionService:
         *,
         error_code: str,
         content_hash: str | None = None,
-    ) -> None:
+    ) -> str | None:
         """Persist a failed message on its own committed connection.
 
         The ingestion transaction may already be rolled back; failures must
@@ -267,6 +265,18 @@ class IngestionService:
         detail = message.removeprefix(f"{error_code}: ")
         try:
             with closing(self.store.connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                mode = classify(
+                    self._get_message_on(conn, payload["message_id"]),
+                    self._get_message_by_idempotency_on(conn, payload["idempotency_key"]),
+                    payload, content_hash,
+                )
+                if mode.endswith("_conflict"):
+                    return mode
+                if mode == "duplicate_accepted":
+                    return None
+                if self.store.is_previous_job_attempt(conn, payload["downloader_job_id"]):
+                    return "stale_attempt"
                 conn.execute(
                     """
                     INSERT INTO ingestion_messages(
@@ -326,8 +336,15 @@ class IngestionService:
         row = conn.execute("SELECT * FROM ingestion_messages WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
         return dict(row) if row else None
 
-    def _error_response(self, message_id: str | None, message: str) -> dict[str, Any]:
-        return self._failed_response(message_id, _error_code(message), message)
+    def _record_failure(
+        self, payload: dict[str, Any], exc: Exception, content_hash: str | None, code: str | None = None,
+    ) -> dict[str, Any]:
+        message = str(exc)
+        code = code or _error_code(message)
+        conflict = self._record_failed_message(payload, message, error_code=code, content_hash=content_hash)
+        if conflict:
+            return self._failed_response(payload["message_id"], conflict, conflict, status="conflict")
+        return self._failed_response(payload["message_id"], code, message)
 
     def _failed_response(self, message_id: str | None, error_code: str, message: str, *, status: str = "failed") -> dict[str, Any]:
         return {"status": status, "error_code": error_code, "message": message, "message_id": message_id}

@@ -7,12 +7,14 @@ import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Back up a SQLite database using the online backup API.")
     parser.add_argument("--db", default=os.environ.get("DATAHUB_DB_PATH", "data/datahub_mvp.db"),
                         help="Path to the SQLite database file (default: DATAHUB_DB_PATH env or data/datahub_mvp.db)")
+    parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent.parent / "backups")
     args = parser.parse_args()
 
     db_path = Path(args.db)
@@ -20,12 +22,11 @@ def main() -> None:
         print(f"Error: database file not found: {db_path}", file=sys.stderr)
         sys.exit(1)
 
-    project_root = Path(__file__).resolve().parent.parent
-    backup_dir = project_root / "backups"
+    backup_dir = args.output_dir
     backup_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = backup_dir / f"datahub_{timestamp}.sqlite"
+    backup_path = backup_dir / f"datahub_{timestamp}_{db_path.stem}_{uuid4().hex[:12]}.sqlite"
 
     src = dst = None
     try:

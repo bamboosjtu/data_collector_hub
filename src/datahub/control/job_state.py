@@ -11,6 +11,13 @@ class FanoutClaim:
 SUBMISSION_UNCONFIRMED = "producer_submission_unconfirmed"
 
 
+def observed_status(status: str, sealed_count: object, received: int) -> str:
+    """Apply the same completion barrier to POST and poll observations."""
+    if status in ("succeeded", "partial") and type(sealed_count) is int and sealed_count > received:
+        return "delivering"
+    return status
+
+
 _PHASE_BY_STATUS = {
     "triggering": "pending",
     "accepted": "dispatched",

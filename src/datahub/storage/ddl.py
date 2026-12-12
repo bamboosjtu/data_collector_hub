@@ -115,6 +115,12 @@ def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = 
           checksum TEXT NOT NULL,
           updated_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS business_table_policies (
+          table_name TEXT PRIMARY KEY,
+          write_mode TEXT NOT NULL,
+          primary_key_json TEXT NOT NULL,
+          scope_columns_json TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS api_keys (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           key_id TEXT NOT NULL UNIQUE,
@@ -154,6 +160,8 @@ def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = 
           claimed_by TEXT,
           claimed_at TEXT,
           retry_count INTEGER NOT NULL DEFAULT 0,
+          retry_source TEXT,
+          counts_for_breaker INTEGER NOT NULL DEFAULT 1,
           next_attempt_at TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
@@ -184,6 +192,7 @@ def create_metadata_tables(conn: sqlite3.Connection, *, begin_immediate: bool = 
         CREATE TABLE IF NOT EXISTS scheduled_runs (
           run_id TEXT PRIMARY KEY,
           plan_name TEXT NOT NULL,
+          expected_steps INTEGER,
           trigger_source TEXT NOT NULL,
           status TEXT NOT NULL,
           started_at TEXT,

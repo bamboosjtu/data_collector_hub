@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing
 from typing import Any
 
+from src.datahub.control.scopes import grants_scope
 from src.datahub.core.time_utils import datahub_now_text
 
 _ALLOWED_SCOPES = frozenset({"admin", "ingestion", "query"})
@@ -52,7 +53,7 @@ class AuthStoreMixin:
 
     def verify_api_key(self, token: str | None, required_scope: str) -> bool:
         scopes = self.get_api_key_scopes(token)
-        return scopes is not None and ("admin" in scopes or required_scope in scopes)
+        return scopes is not None and grants_scope(scopes, required_scope)
 
     def list_api_keys(self) -> list[dict[str, Any]]:
         rows = self._get_rows(

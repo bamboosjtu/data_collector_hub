@@ -77,7 +77,10 @@ class CollectionPlanService:
     def seed_default_plans(self) -> None:
         """Seed the plans declared by loaded plugins, without overwriting existing rows."""
         for plan in self._plans:
-            if self._store.get_scheduled_plan(plan.name):
+            current = self._store.get_scheduled_plan(plan.name)
+            if current:
+                if current["enabled"] and current["schedule_type"] == "daily" and not current["next_run_at"]:
+                    self._store.update_plan_next_run(plan.name, self._compute_next_daily_run(current))
                 continue
             self._store.upsert_scheduled_plan(
                 plan_name=plan.name,
@@ -86,6 +89,9 @@ class CollectionPlanService:
                 schedule_time=plan.schedule_time,
                 timezone=plan.timezone,
                 config_json=json.dumps(plan.config, ensure_ascii=False),
+                next_run_at=self._compute_next_daily_run(
+                    {"timezone": plan.timezone, "schedule_time": plan.schedule_time},
+                ) if plan.enabled and plan.schedule_type == "daily" else None,
             )
             logger.info("seeded plan: %s (%s, enabled=%s)", plan.name, plan.schedule_type, plan.enabled)
 
@@ -157,28 +163,22 @@ class CollectionPlanService:
         if not steps:
             raise CollectionPlanError("plan_empty", f"plan {plan_name} has no steps")
 
-        # Create run atomically (guards against concurrent run-now requests).
+        resolved = [
+            (step["command"], json.dumps(resolve_plan_params(step.get("params", {})), ensure_ascii=False),
+             bool(step.get("wait_for_terminal", True)))
+            for step in steps
+        ]
+        # Admit the run and materialize its full step list in one transaction.
         run_id = f"run_{plan_name}_{uuid4().hex[:12]}"
         if not self._store.create_scheduled_run_if_no_running(
             run_id=run_id,
             plan_name=plan_name,
             trigger_source=source,
+            steps=resolved,
         ):
             raise CollectionPlanError(
                 "plan_already_running",
                 f"plan {plan_name} already has a running run",
-            )
-
-        # Create step records with resolved params
-        for idx, step_cfg in enumerate(steps):
-            params = resolve_plan_params(step_cfg.get("params", {}))
-            self._store.create_scheduled_run_step(
-                run_id=run_id,
-                step_order=idx,
-                command_name=step_cfg["command"],
-                params_json=json.dumps(params, ensure_ascii=False),
-                status="pending",
-                wait_for_terminal=1 if step_cfg.get("wait_for_terminal", True) else 0,
             )
 
         # Kick off background execution
@@ -199,15 +199,17 @@ class CollectionPlanService:
         """Resume a failed/cancelled run, skipping already-completed steps."""
         if self._shutdown_event.is_set():
             raise CollectionPlanError("plan_service_stopping", "collection plan service is shutting down")
+        self.mark_stale_runs()
         run = self._store.get_scheduled_run(run_id)
         if not run:
             raise CollectionPlanError("run_not_found", f"run {run_id} not found")
         if run["status"] == "running":
             raise CollectionPlanError("run_already_running", f"run {run_id} is already running")
-        steps = self._store.get_scheduled_run_steps(run_id)
-        if not steps:
-            raise CollectionPlanError("run_empty", f"run {run_id} has no steps")
-        self._store.update_scheduled_run(run_id, status="running", error="")
+        if run["status"] not in ("failed", "cancelled", "partial"):
+            raise CollectionPlanError("run_not_resumable", f"run {run_id} is {run['status']}")
+        steps = self.checked_steps(run_id)
+        if not self._store.resume_scheduled_run(run_id, len(steps)):
+            raise CollectionPlanError("plan_already_running", "plan is running or run status changed")
         thread = threading.Thread(
             target=self._execute_run,
             args=(run_id, run["plan_name"], source),
@@ -218,6 +220,22 @@ class CollectionPlanService:
             self._run_threads.add(thread)
         thread.start()
         return StartPlanRunResult(run_id=run_id, status="running")
+
+    def checked_steps(self, run_id: str) -> list[dict[str, Any]]:
+        run = self._store.get_scheduled_run(run_id)
+        steps = self._store.get_scheduled_run_steps(run_id)
+        if not steps:
+            raise CollectionPlanError("run_empty", f"run {run_id} has no steps")
+        expected = run["expected_steps"]
+        if expected is None:  # Runs created before atomic step materialization.
+            plan = self._store.get_scheduled_plan(run["plan_name"])
+            configured = json.loads(plan["config_json"]).get("steps", []) if plan else []
+            if [s["command_name"] for s in steps] != [s["command"] for s in configured]:
+                raise CollectionPlanError("run_incomplete", "legacy steps do not match plan")
+            expected = len(configured)
+        if len(steps) != expected or any(s["step_order"] != i for i, s in enumerate(steps)):
+            raise CollectionPlanError("run_incomplete", f"run {run_id} has missing or duplicate steps")
+        return steps
 
     def _execute_run(self, run_id: str, plan_name: str, source: str) -> None:
         try:
@@ -248,6 +266,7 @@ class CollectionPlanService:
         Non-blocking: only calls run_plan_now which starts a background thread.
         Manual plans are skipped — they can only be triggered via run-now.
         """
+        self.mark_stale_runs()
         plans = self._store.list_scheduled_plans()
 
         for plan in plans:
@@ -316,7 +335,7 @@ class CollectionPlanService:
         crash-recovery path rather than a wall-clock cap. Default stale_seconds
         is 32400 (9 hours); per-plan timeout can extend the cutoff.
         """
-        runs = self._store.list_scheduled_runs(limit=200)
+        runs = self._store.running_scheduled_runs()
         marked = 0
         for run in runs:
             if run["status"] != "running":
@@ -334,8 +353,7 @@ class CollectionPlanService:
             cutoff = (datahub_now() - timedelta(seconds=plan_stale)).strftime("%Y-%m-%d %H:%M:%S")
             heartbeat = run.get("updated_at") or run.get("started_at")
             if heartbeat and heartbeat < cutoff:
-                self._store.update_scheduled_run(run["run_id"], status="failed", error="stale run marked failed on restart")
-                marked += 1
+                marked += int(self._store.expire_scheduled_run(run["run_id"], cutoff))
         if marked:
             logger.info("marked %d stale scheduled_runs as failed", marked)
         return marked

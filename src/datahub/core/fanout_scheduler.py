@@ -165,20 +165,12 @@ def fanout_scheduler_tick(
             logger.error("fanout scheduler error for %s: %s", run["parent_job_id"], exc, exc_info=True)
 
 
-def _inplace_retry_child(store, job_service, run, item) -> None:
-    """In-place retry a failed child job through the unified JobService."""
-    child_job_id = item["child_job_id"]
-    try:
-        job_service.retry_job(child_job_id, source="retry", reason="auto_non_success")
-    except Exception:
-        logger.exception("fanout %s: in-place retry failed for child %s", run["parent_job_id"], child_job_id)
-        store.update_fanout_item_terminal(
-            item["id"],
-            status="failed",
-            error="inplace_retry_failed",
-        )
+def _inplace_retry_child(store, item, child_job) -> None:
+    """Return to the normal capacity/cooldown path and keep the same child job."""
+    if not child_job.get("trigger_key"):
+        store.update_fanout_item_terminal(item["id"], status="failed", error=child_job.get("error"))
         return
-    store.update_fanout_item_for_inplace_retry(item["id"])
+    store.retry_fanout_item(item["id"], error=child_job.get("error") or "non-success", delay_seconds=0)
 
 
 def _advance_fanout_run(
@@ -243,7 +235,9 @@ def _advance_fanout_run_body(
         child_job = child_jobs.get(item["child_job_id"]) or store.get_job(item["child_job_id"])
         if child_job and child_job["status"] in _TERMINAL_STATUSES:
             failed = _is_child_failed(child_job)
-            if child_job.get("error") == SUBMISSION_UNCONFIRMED:
+            if run["circuit_opened"] and failed:
+                store.update_fanout_item_terminal(item["id"], status="failed", error=child_job.get("error"))
+            elif child_job.get("error") == SUBMISSION_UNCONFIRMED:
                 store.update_fanout_item_terminal(item["id"], status="failed", error=SUBMISSION_UNCONFIRMED)
             elif failed:
                 child_retry_count = _get_child_retry_count(child_job)
@@ -265,13 +259,13 @@ def _advance_fanout_run_body(
                         delay_seconds=delay_seconds,
                     )
                 # Non-success auto-retry: in-place retry once (retry_count < 1)
-                elif _is_child_non_success(child_job) and child_retry_count < 1:
+                elif _is_child_non_success(child_job) and child_retry_count < 1 and item.get("retry_count", 0) < 1:
                     logger.info(
                         "fanout %s: auto-retrying child %s in-place (child_retry_count=%d, status=%s)",
                         parent_job_id, item["child_job_id"], child_retry_count, child_job["status"],
                     )
                     try:
-                        _inplace_retry_child(store, job_service, run, item)
+                        _inplace_retry_child(store, item, child_job)
                     except Exception as exc:
                         logger.exception(
                             "fanout %s: inplace retry failed for child %s, marking item failed",
@@ -310,13 +304,14 @@ def _advance_fanout_run_body(
         logger.error("fanout %s: circuit breaker opened after %d consecutive failures (threshold=%d)",
                      parent_job_id, consecutive_failures, run["consecutive_failure_threshold"])
         store.mark_fanout_circuit_open(parent_job_id)
+    if run["circuit_opened"] or consecutive_failures >= run["consecutive_failure_threshold"]:
         store.skip_pending_fanout_items(parent_job_id)
         stats = store.get_fanout_stats(parent_job_id)
         run = store.get_fanout_run(parent_job_id)
 
     # 5. Close if no pending/submitting/submitted work remains
     if stats["pending"] == 0 and stats["submitting"] == 0 and stats["submitted"] == 0:
-        _close_fanout_parent(store, parent_job_id, stats, run)
+        _close_fanout_parent(store, parent_job_id, stats, run, scheduler_id=scheduler_id)
         return
 
     # 6. If circuit is open, wait for submitted items to drain
@@ -379,10 +374,16 @@ def _submit_claimed_item(store, job_service, run, item, claim: FanoutClaim) -> N
     child_command = run["child_command"]
     params = json.loads(item["params_json"])
     try:
+        if item.get("child_job_id"):
+            job_service.retry_job(
+                item["child_job_id"], source=item.get("retry_source") or "retry",
+                reason="manual" if item.get("error") is None else "auto_non_success", fanout_claim=claim,
+            )
+            return
         job_service.submit_command(
             child_command,
             params,
-            source="scheduler",
+            source=item.get("retry_source") or "scheduler",
             parent_job_id=run["parent_job_id"],
             fanout_claim=claim,
         )
@@ -391,7 +392,9 @@ def _submit_claimed_item(store, job_service, run, item, claim: FanoutClaim) -> N
             store.update_fanout_item_terminal(item["id"], status="failed", error=exc.message, expected_claim=claim)
 
 
-def _close_fanout_parent(store, parent_job_id: str, stats: dict[str, int], run: dict[str, Any]) -> None:
+def _close_fanout_parent(
+    store, parent_job_id: str, stats: dict[str, int], run: dict[str, Any], *, scheduler_id: str | None = None,
+) -> None:
     """Close a fanout_run and mark the parent ingestion_job."""
     succeeded = stats.get("succeeded", 0)
     failed = stats.get("failed", 0)
@@ -399,13 +402,10 @@ def _close_fanout_parent(store, parent_job_id: str, stats: dict[str, int], run: 
 
     # Determine parent status
     if succeeded > 0 and failed == 0 and skipped == 0:
-        parent_status = "succeeded"
         run_status = "succeeded"
     elif succeeded > 0:
-        parent_status = "partial"
         run_status = "partial"
     else:
-        parent_status = "failed"
         run_status = "failed"
 
     result = {
@@ -424,8 +424,10 @@ def _close_fanout_parent(store, parent_job_id: str, stats: dict[str, int], run: 
     elif failed > 0 and succeeded == 0:
         error_msg = f"all {failed} child jobs failed"
 
-    store.close_fanout_run(parent_job_id, status=run_status, result=result)
-    store.mark_job(parent_job_id, status=parent_status, result=result, error=error_msg)
+    if not store.close_fanout_run(
+        parent_job_id, status=run_status, result=result, error=error_msg, lease_owner=scheduler_id,
+    ):
+        return
 
     logger.info("fanout %s closed: %s (succeeded=%d, failed=%d, skipped=%d)",
                 parent_job_id, run_status, succeeded, failed, skipped)

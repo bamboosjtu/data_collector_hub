@@ -248,3 +248,22 @@ class TestStatisticsFields:
         assert result["skipped_empty_project_code"] == 0
         assert result["years"] == ["2024", "2025"]
         assert result["max_concurrency"] == 5
+
+
+def test_project_scan_reaches_past_ten_thousand_and_limits_after_dedup(store):
+    from contextlib import closing
+
+    from plugins.dcp.fan_out import refresh_towers_for_all_plan_projects
+
+    with closing(store.connect()) as conn, conn:
+        conn.executemany("INSERT INTO dcp_plan_year_project (year, prjCode) VALUES ('2026', ?)",
+                         [(str(i),) for i in range(10001)])
+        conn.execute("INSERT INTO dcp_plan_year_project (year, prjCode) VALUES ('2025', '42')")
+    for job_id, params, expected in [("all", {}, 10001), ("limited", {"max_items": 4}, 4)]:
+        command = _make_command()
+        _create_parent_job(store, job_id, command.name)
+        ctx = _make_ctx(store, job_id, command, {"years": [2026, 2025], **params})
+        result = refresh_towers_for_all_plan_projects(ctx)
+        assert result["source_rows"] == 10002
+        assert result["duplicate_project_rows"] == 1
+        assert result["total"] == store.get_fanout_stats(job_id)["pending"] == expected

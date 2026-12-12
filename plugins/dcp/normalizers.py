@@ -75,12 +75,17 @@ def normalize_plan_sgcc_year(
 _PROGRESS_WRAPPER_KEYS = {"code", "message", "success", "successful", "traceId", "resultHint", "data"}
 
 
+def _reject_failure(row: dict[str, Any]) -> None:
+    if row.get("success") is False or row.get("successful") is False:
+        detail = row.get("message") or row.get("code") or "upstream returned success=false"
+        raise ValueError(f"upstream_error: {detail}")
+
+
 def _reject_progress_error_wrapper(raw: dict[str, Any]) -> None:
     """Fail closed when upstream returns an error/envelope instead of progress data."""
-    success = raw.get("success", raw.get("successful"))
-    if success is False:
-        detail = raw.get("message") or raw.get("code") or "upstream returned success=false"
-        raise ValueError(f"upstream_error: {detail}")
+    if not isinstance(raw, dict):
+        raise ValueError("upstream_error: invalid progress node")
+    _reject_failure(raw)
     if not raw:
         raise ValueError("upstream_error: empty progress response")
     if set(raw) <= _PROGRESS_WRAPPER_KEYS and "type" not in raw and "children" not in raw:
@@ -114,7 +119,12 @@ def normalize_plan_progress(
 
     def _flatten(raw_list: list[dict[str, Any]]) -> None:
         for raw in raw_list:
+            _reject_progress_error_wrapper(raw)
             row_type = raw.get("type")
+            if row_type in ("1", "2", "3"):
+                row_type = int(row_type)
+            if type(row_type) is not int or row_type not in (1, 2, 3):
+                raise ValueError("upstream_error: invalid progress node type")
 
             if row_type == 1:
                 project_progress.append(_extract_row(raw, _PROJECT_PROGRESS_FIELDS))
@@ -123,12 +133,15 @@ def normalize_plan_progress(
             elif row_type == 3:
                 bidding_section_progress.append(_extract_row(raw, _BIDDING_SECTION_PROGRESS_FIELDS))
 
-            for child in raw.get("children") or []:
-                _flatten([child])
+            children = raw.get("children")
+            if children is not None:
+                if not isinstance(children, list):
+                    raise ValueError("upstream_error: progress children must be a list")
+                _flatten(children)
 
     for row in rows:
         raw = row.get("raw") or {}
-        _reject_progress_error_wrapper(raw)
+        _reject_failure(row)
         _flatten([raw])
 
     return [
@@ -147,7 +160,9 @@ def normalize_plan_dept_key_personnel(
     personnel_rows: list[dict[str, Any]] = []
 
     for row in rows:
+        _reject_failure(row)
         raw = row.get("raw") or {}
+        _reject_failure(raw)
         extracted = {}
         for k, v in raw.items():
             if k not in _SKIP_FIELDS:
@@ -183,6 +198,7 @@ def normalize_line_section(
     section_rows: list[dict[str, Any]] = []
 
     for row in rows:
+        _reject_failure(row)
         bidding_section_code = row.get("biddingSectionCode") or scope_values.get("biddingSectionCode", "")
         section_id = row.get("sectionId", "")
         section_name = row.get("sectionName", "")
@@ -236,6 +252,7 @@ def normalize_substation(
     output_rows: list[dict[str, Any]] = []
 
     for row in rows:
+        _reject_failure(row)
         single_project_code = row.get("singleProjectCode")
 
         # Extract only business fields

@@ -33,7 +33,7 @@ def build_admin_router(
         try:
             return store.create_api_key(payload.name, payload.scopes)
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.get("/admin/api-keys")
     def list_keys() -> dict:

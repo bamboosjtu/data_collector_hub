@@ -48,6 +48,7 @@ http://127.0.0.1:8000/ops
 - `/ops` 只接受 loopback 请求，不需要 API key；页面会获得 HttpOnly 本机 cookie。
 - 只有 loopback + 本机 cookie 的 admin/query 请求免 key；远端/无 cookie 仍强制 `X-API-Key`。
 - ingestion 回调始终需要 `ingestion` scope，不走本机免认证。
+- 触发和重试前在页面顶部输入 Ingestion key。页面仅在这些写请求中携带密钥，用后点击清除。管理密钥只有显式授予 `ingestion` 才能写入。
 - `run.py` 默认监听 `127.0.0.1`；对外部署需显式 `--api-host`。
 - 不要把 `/ops` 暴露到公网或不可信反向代理；反向代理会把远端请求变成 loopback 源地址。
 
@@ -73,7 +74,7 @@ python scripts/backup_sqlite.py
 python scripts/backup_sqlite.py --db /path/to/custom.db
 ```
 
-输出到 `backups/`，执行 `PRAGMA integrity_check`。升级、启用每日计划、大规模 fan-out 前手动备份。
+默认输出到 `backups/`，可用 `--output-dir` 指定目录。文件名包括时间、来源库名和随机后缀。脚本执行 `PRAGMA integrity_check`。升级、启用每日计划、大规模 fan-out 前手动备份，恢复前核对来源和业务记录。
 
 ## 7. 环境与 smoke
 
@@ -115,12 +116,14 @@ X-DataHub-Time-Format: local-wall-clock
 ### plan run 长时间 running / stale
 
 - 长步骤每轮询刷新 `updated_at`；若仍 stale，检查 `wait_timeout_seconds` 与进程。
-- 正常关闭将等待标记为 `cancelled`；强杀后重启由 `mark_stale_runs` 收口。
+- 正常关闭将等待标记为 `cancelled`。启动、定时检查和手工续跑前都会核对过期心跳。续跑允许 failed、partial、cancelled，同一计划同时只运行一次。
+- 续跑保留成功步骤，对仍在运行的 job 继续等待。旧 run 的步骤缺失或顺序与计划不符时会拒绝续跑，请核对已有采集结果再决定是否重跑。
 
 ### SchemaMigrationError
 
 - 改了列类型/NOT NULL/同 version schema。
 - 升 `tables.yaml` 的 `version` 并写显式迁移；新增 NOT NULL 列需默认值/回填。
+- 改变写入模式、主键或替换范围时须显式迁移数据及索引，并在同一迁移中更新 `business_table_policies` 中对应表的策略。核对迁移后的行数、范围和唯一性，再启动新版本。可空性双向变化均需核对实际表结构。
 
 ### 插件加载失败 / degraded
 
@@ -135,6 +138,8 @@ X-DataHub-Time-Format: local-wall-clock
 ### fanout partial
 
 - 在 `/ops` Fan-out 查看失败项，使用 Retry Failed Children。
+- 返回的 `queued` 是入队数。通过 fan-out 详情核对实际派发和子任务结果。普通重试返回 `fanout_retry_required` 时，使用返回的 `parent_job_id` 打开父任务。
+- `producer_submission_unconfirmed` 表示超时后仍未核实是否接单。按 attempts 中的 producer job ID 核对上游后再决定是否手动重试。
 
 ### 计划没有自动运行
 

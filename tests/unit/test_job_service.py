@@ -66,11 +66,8 @@ def _make_store():
     store.get_job = MagicMock(return_value=None)
     store.find_active_retry = MagicMock(return_value=None)
     store.get_fanout_run = MagicMock(return_value=None)
-    store.list_failed_fanout_items = MagicMock(return_value=[])
-    store.update_fanout_item_for_retry = MagicMock()
-    store.reopen_fanout_run = MagicMock()
     store.reopen_parent_ingestion_job = MagicMock()
-    store.get_api_key_scopes = MagicMock(return_value=["admin"])
+    store.get_api_key_scopes = MagicMock(return_value=["admin", "ingestion", "query"])
     return store
 
 
@@ -454,198 +451,139 @@ class TestRetryOfJobId:
 # ---------------------------------------------------------------------------
 
 class TestRetryFailedChildren:
-    """P2: retry_failed_children for fan-out parent jobs."""
+    """Exercise the queue against SQLite, including retries without an existing child."""
 
-    def _make_fanout_setup(self):
-        """Create a JobService with fanout_run and items mocked."""
-        svc, store, client = _make_job_service()
-        fanout_run = {
-            "parent_job_id": "ing_parent_1",
-            "child_command": "dcp_current_plan",
-            "status": "partial",
-            "total": 3,
-        }
-        store.get_fanout_run = MagicMock(return_value=fanout_run)
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-            {"id": 2, "item_index": 1, "params_json": json.dumps({"domain": "b"}), "child_job_id": "ing_child_1", "status": "skipped"},
-        ])
-        store.get_job = MagicMock(side_effect=lambda jid: {
-            "ing_child_0": {"ingestion_job_id": "ing_child_0", "status": "failed", "params_json": json.dumps({"domain": "a"})},
-            "ing_child_1": {"ingestion_job_id": "ing_child_1", "status": "cancelled", "params_json": json.dumps({"domain": "b"})},
-        }.get(jid))
-        store.reopen_job_for_retry = MagicMock(return_value=True)
-        store.update_fanout_item_for_inplace_retry = MagicMock()
-        store.reopen_fanout_run = MagicMock()
-        store.reopen_parent_ingestion_job = MagicMock()
+    @pytest.fixture
+    def setup_queue(self, store_factory):
+        store = store_factory()
+        svc, _, client = _make_job_service(store=store)
+        for name, parent in [("parent", None), ("a", "parent"), ("b", "parent")]:
+            store.create_ingestion_job(
+                ingestion_job_id=name, producer_job_id="p_" + name, job_type="dcp_current_plan",
+                parent_job_id=parent, params={"domain": name}, plugin_id="dcp",
+            )
+            store.mark_job(name, status="failed" if name != "b" else "cancelled")
+        store.create_fanout_run_with_items(
+            parent_job_id="parent", plugin_id="dcp", parent_command="batch", child_command="dcp_current_plan",
+            param_sets=[{"domain": k} for k in "abc"], max_concurrency=1, cooldown_seconds=60,
+        )
+        for idx, item in enumerate(store.list_fanout_items_with_child_jobs("parent")):
+            store.update_fanout_item_terminal(
+                item["item_id"], status="failed" if idx < 2 else "skipped", child_job_id=["a", "b", None][idx],
+            )
+        with store.connect() as conn:
+            conn.execute("UPDATE fanout_runs SET status='failed', circuit_opened=1")
+        conn.close()
         return svc, store, client
 
-    def test_not_fanout_parent_raises_error(self):
-        svc, store, _ = _make_job_service()
-        store.get_fanout_run = MagicMock(return_value=None)
+    def test_not_fanout_parent_raises_error(self, setup_queue):
+        svc, _, _ = setup_queue
+        with pytest.raises(JobServiceError) as exc:
+            svc.retry_failed_children("unknown")
+        assert exc.value.error_code == "not_fanout_parent"
 
-        with pytest.raises(JobServiceError) as exc_info:
-            svc.retry_failed_children("ing_not_fanout")
-        assert exc_info.value.error_code == "not_fanout_parent"
+    def test_no_failed_children_raises_error(self, setup_queue):
+        svc, _, _ = setup_queue
+        with pytest.raises(JobServiceError) as exc:
+            svc.retry_failed_children("parent", [99])
+        assert exc.value.error_code == "no_failed_children"
 
-    def test_no_failed_children_raises_error(self):
-        svc, store, _ = _make_job_service()
-        store.get_fanout_run = MagicMock(return_value={"parent_job_id": "ing_parent_1", "child_command": "dcp_current_plan", "status": "succeeded"})
-        store.list_failed_fanout_items = MagicMock(return_value=[])
+    def test_failed_items_queued_in_place(self, setup_queue):
+        svc, store, client = setup_queue
+        result = svc.retry_failed_children("parent")
+        assert (result["queued"], result["submitted"], result["skipped"]) == (3, 0, 0)
+        assert [i["child_job_id"] for i in result["items"]] == ["a", "b", None]
+        assert all(i["status"] == "pending" for i in result["items"])
+        assert store.get_job("a")["status"] == "failed"
+        client.sync.assert_not_called()
 
-        with pytest.raises(JobServiceError) as exc_info:
-            svc.retry_failed_children("ing_parent_1")
-        assert exc_info.value.error_code == "no_failed_children"
+    def test_fanout_item_updated_once(self, setup_queue):
+        svc, store, _ = setup_queue
+        svc.retry_failed_children("parent")
+        with pytest.raises(JobServiceError, match="no failed"):
+            svc.retry_failed_children("parent")
+        assert all(i["retry_count"] == 1 for i in store.list_fanout_items_with_child_jobs("parent"))
 
-    def test_failed_items_retried_in_place(self):
-        svc, store, _ = self._make_fanout_setup()
+    def test_fanout_run_reopened_when_closed(self, setup_queue):
+        svc, store, _ = setup_queue
+        svc.retry_failed_children("parent")
+        assert store.get_fanout_run("parent")["status"] == "running"
+        assert not store.get_fanout_run("parent")["circuit_opened"]
+        assert store.get_job("parent")["status"] == "running"
+        assert len(store.list_job_attempts("parent")) == 2
 
-        result = svc.retry_failed_children("ing_parent_1")
-        assert result["submitted"] == 2
-        assert result["skipped"] == 0
-        assert len(result["items"]) == 2
+    @pytest.mark.parametrize("status", ["accepted", "running", "succeeded", "delivering"])
+    def test_active_or_completed_child_not_retried(self, setup_queue, status):
+        svc, store, _ = setup_queue
+        store.mark_job("a", status=status, guard_terminal=False)
+        with pytest.raises(JobServiceError) as exc:
+            svc.retry_failed_children("parent", [0])
+        assert exc.value.error_code == "no_retry_submitted"
+        assert store.get_job("parent")["status"] == "failed"
+        assert store.get_fanout_run("parent")["status"] == "failed"
 
-        # Check first item — same child_job_id (in-place retry)
-        item0 = result["items"][0]
-        assert item0["child_job_id"] == "ing_child_0"
-        assert item0["status"] == "submitted"
+    def test_item_indexes_filter(self, setup_queue):
+        svc, store, _ = setup_queue
+        assert svc.retry_failed_children("parent", [1, 1])["queued"] == 1
+        stats = store.get_fanout_stats("parent")
+        assert (stats["failed"], stats["pending"], stats["skipped"]) == (1, 1, 1)
+        assert store.get_consecutive_failures("parent") == 0
 
-    def test_inplace_retry_reopens_child_jobs(self):
-        svc, store, _ = self._make_fanout_setup()
-        svc.retry_failed_children("ing_parent_1")
-
-        # reopen_job_for_retry should be called for each child
-        assert store.reopen_job_for_retry.call_count == 2
-
-    def test_fanout_item_updated_inplace(self):
-        svc, store, _ = self._make_fanout_setup()
-        svc.retry_failed_children("ing_parent_1")
-
-        # update_fanout_item_for_inplace_retry should be called for each item
-        assert store.update_fanout_item_for_inplace_retry.call_count == 2
-
-    def test_fanout_run_reopened_when_closed(self):
-        svc, store, _ = self._make_fanout_setup()
-        svc.retry_failed_children("ing_parent_1")
-
-        store.reopen_fanout_run.assert_called_once_with("ing_parent_1")
-        store.reopen_parent_ingestion_job.assert_called_once_with("ing_parent_1")
-
-    def test_active_child_not_retried(self):
-        svc, store, _ = _make_job_service()
-        fanout_run = {
-            "parent_job_id": "ing_parent_1",
-            "child_command": "dcp_current_plan",
-            "status": "running",
-            "total": 1,
-        }
-        store.get_fanout_run = MagicMock(return_value=fanout_run)
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-        ])
-        # Child is still running (not in RETRYABLE_STATUSES)
-        store.get_job = MagicMock(return_value={"ingestion_job_id": "ing_child_0", "status": "accepted"})
-        store.reopen_fanout_run = MagicMock()
-        store.reopen_parent_ingestion_job = MagicMock()
-
-        with pytest.raises(JobServiceError) as exc_info:
-            svc.retry_failed_children("ing_parent_1")
-        assert exc_info.value.error_code == "no_retry_submitted"
-        # Parent should NOT be reopened
-        store.reopen_fanout_run.assert_not_called()
-        store.reopen_parent_ingestion_job.assert_not_called()
-
-    def test_item_indexes_filter(self):
-        svc, store, _ = self._make_fanout_setup()
-        # Only retry item_index=0
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-        ])
-
-        result = svc.retry_failed_children("ing_parent_1", item_indexes=[0])
-        assert result["submitted"] == 1
-
-    def test_all_children_active_raises_no_retry_submitted(self):
-        """All items skipped due to active children → no_retry_submitted, no reopen."""
-        svc, store, _ = _make_job_service()
-        fanout_run = {
-            "parent_job_id": "ing_parent_1",
-            "child_command": "dcp_current_plan",
-            "status": "partial",
-            "total": 1,
-        }
-        store.get_fanout_run = MagicMock(return_value=fanout_run)
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-        ])
-        # Child is not in a retryable state
-        store.get_job = MagicMock(return_value={"ingestion_job_id": "ing_child_0", "status": "accepted"})
-        store.reopen_fanout_run = MagicMock()
-        store.reopen_parent_ingestion_job = MagicMock()
-
-        with pytest.raises(JobServiceError) as exc_info:
-            svc.retry_failed_children("ing_parent_1")
-        assert exc_info.value.error_code == "no_retry_submitted"
-        store.reopen_fanout_run.assert_not_called()
-        store.reopen_parent_ingestion_job.assert_not_called()
-
-    def test_no_connector_marks_child_failed_and_skips(self):
-        """No connector configured → child marked failed, item skipped, but parent still reopened if any submitted."""
-        svc, store, _ = _make_job_service()
-        fanout_run = {
-            "parent_job_id": "ing_parent_1",
-            "child_command": "dcp_current_plan",
-            "status": "partial",
-            "total": 1,
-        }
-        store.get_fanout_run = MagicMock(return_value=fanout_run)
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-        ])
-        store.get_job = MagicMock(return_value={"ingestion_job_id": "ing_child_0", "status": "failed", "params_json": json.dumps({"domain": "a"})})
-        store.reopen_fanout_run = MagicMock()
-        store.reopen_parent_ingestion_job = MagicMock()
-        store.reopen_job_for_retry = MagicMock(return_value=True)
-        store.update_fanout_item_for_inplace_retry = MagicMock()
-        # Make connector unavailable
+    def test_no_connector_leaves_parent_closed(self, setup_queue):
+        svc, store, _ = setup_queue
         svc._trigger_clients = {}
+        with pytest.raises(JobServiceError) as exc:
+            svc.retry_failed_children("parent")
+        assert exc.value.error_code == "no_connector"
+        assert store.get_job("parent")["status"] == "failed"
 
-        result = svc.retry_failed_children("ing_parent_1")
-        # Child was reopened but then marked failed (no connector)
-        # The item was submitted (reopen succeeded) but child execution failed
-        assert result["submitted"] == 1
-        assert result["skipped"] == 0
+    def test_running_parent_is_not_reopened_twice(self, setup_queue):
+        svc, store, _ = setup_queue
+        svc.retry_failed_children("parent", [0])
+        svc.retry_failed_children("parent", [1])
+        assert len(store.list_job_attempts("parent")) == 2
 
-    def test_submitted_gt_zero_reopens_parent(self):
-        """submitted > 0 → reopen_fanout_run + reopen_parent_ingestion_job called."""
-        svc, store, _ = self._make_fanout_setup()
-        result = svc.retry_failed_children("ing_parent_1")
-        assert result["submitted"] == 2
-        store.reopen_fanout_run.assert_called_once_with("ing_parent_1")
-        store.reopen_parent_ingestion_job.assert_called_once_with("ing_parent_1")
+    def test_scheduler_retries_same_child_with_capacity_and_cooldown(self, setup_queue):
+        from src.datahub.core.fanout_scheduler import fanout_scheduler_tick
 
-    def test_submitted_zero_running_fanout_no_reopen(self):
-        """submitted=0 but fanout_run still running → no_retry_submitted, no reopen needed."""
-        svc, store, _ = _make_job_service()
-        fanout_run = {
-            "parent_job_id": "ing_parent_1",
-            "child_command": "dcp_current_plan",
-            "status": "running",  # still running
-            "total": 1,
-        }
-        store.get_fanout_run = MagicMock(return_value=fanout_run)
-        store.list_failed_fanout_items = MagicMock(return_value=[
-            {"id": 1, "item_index": 0, "params_json": json.dumps({"domain": "a"}), "child_job_id": "ing_child_0", "status": "failed"},
-        ])
-        store.get_job = MagicMock(return_value={"ingestion_job_id": "ing_child_0", "status": "accepted"})
-        store.reopen_fanout_run = MagicMock()
-        store.reopen_parent_ingestion_job = MagicMock()
+        svc, store, client = setup_queue
+        svc.retry_failed_children("parent")
 
-        with pytest.raises(JobServiceError) as exc_info:
-            svc.retry_failed_children("ing_parent_1")
-        assert exc_info.value.error_code == "no_retry_submitted"
-        store.reopen_fanout_run.assert_not_called()
-        store.reopen_parent_ingestion_job.assert_not_called()
+        def tick():
+            fanout_scheduler_tick(store, svc._trigger_clients, svc._plugins, callback_base_url="",
+                                  callback_headers=None, scheduler_id="test", job_service=svc)
+
+        tick()
+        assert client.sync.call_count == 1
+        assert store.get_job("a")["status"] == "accepted"
+        assert len(store.list_job_attempts("a")) == 2
+        assert store.get_fanout_stats("parent")["pending"] == 2
+        store.mark_job("a", status="succeeded")
+        tick()
+        assert client.sync.call_count == 1
+        store.update_fanout_run_submit("parent", "2000-01-01 00:00:00")
+        tick()
+        assert client.sync.call_count == 2
+        assert store.get_job("b")["status"] == "accepted"
+
+    def test_skipped_item_bound_before_sync(self, setup_queue):
+        from src.datahub.core.fanout_scheduler import fanout_scheduler_tick
+
+        svc, store, client = setup_queue
+        svc.retry_failed_children("parent", [2])
+        observed = []
+
+        def submit(**kwargs):
+            item = store.list_submitted_fanout_items("parent")[0]
+            attempt = store.list_job_attempts(item["child_job_id"])[0]
+            observed.append((item["item_index"], attempt["downloader_job_id"], kwargs["producer_job_id"]))
+            return {"status": "accepted"}
+
+        client.sync.side_effect = submit
+        fanout_scheduler_tick(store, svc._trigger_clients, svc._plugins, callback_base_url="",
+                              callback_headers=None, scheduler_id="test", job_service=svc)
+        assert len(observed) == 1
+        assert observed[0][0] == 2 and observed[0][1] == observed[0][2]
 
 
 # ---------------------------------------------------------------------------
@@ -1473,85 +1411,6 @@ class TestRetryJobInPlace:
 # ---------------------------------------------------------------------------
 # P5.5: Fanout auto-retry
 # ---------------------------------------------------------------------------
-
-class TestRetryFailedChildrenInPlace:
-
-    def test_retry_failed_children_uses_same_child_job_id(self):
-        """retry_failed_children reopens child jobs in-place."""
-        store = MagicMock()
-        store.get_fanout_run.return_value = {
-            "parent_job_id": "ing_parent_001",
-            "child_command": "refresh_towers_for_project",
-            "status": "partial",
-        }
-        store.list_failed_fanout_items.return_value = [
-            {
-                "id": 1,
-                "item_index": 0,
-                "child_job_id": "ing_child_001",
-                "params_json": json.dumps({"projectCode": "A"}),
-            },
-        ]
-        store.get_job.return_value = {
-            "ingestion_job_id": "ing_child_001",
-            "status": "failed",
-            "params_json": json.dumps({"projectCode": "A"}),
-            "error": "dcp_remote_failure",
-        }
-
-        plugin, command = _make_plugin_with_command("refresh_towers_for_project")
-        mock_client = MagicMock()
-        mock_client.sync.return_value = {"status": "accepted"}
-
-        with patch("src.datahub.core.services.job_service.find_command", return_value=command), \
-             patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
-             patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_retry_001"):
-            svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            result = svc.retry_failed_children("ing_parent_001")
-
-        assert result["submitted"] == 1
-        assert result["items"][0]["child_job_id"] == "ing_child_001"
-        store.reopen_job_for_retry.assert_called_once()
-        store.update_fanout_item_for_inplace_retry.assert_called_once_with(1)
-        store.reopen_fanout_run.assert_called_once()
-        store.reopen_parent_ingestion_job.assert_called_once()
-
-    def test_retry_failed_children_parent_reopens(self):
-        """retry_failed_children reopens parent fanout_run and ingestion_job."""
-        store = MagicMock()
-        store.get_fanout_run.return_value = {
-            "parent_job_id": "ing_parent_001",
-            "child_command": "refresh_towers_for_project",
-            "status": "partial",
-        }
-        store.list_failed_fanout_items.return_value = [
-            {
-                "id": 1,
-                "item_index": 0,
-                "child_job_id": "ing_child_001",
-                "params_json": json.dumps({"projectCode": "A"}),
-            },
-        ]
-        store.get_job.return_value = {
-            "ingestion_job_id": "ing_child_001",
-            "status": "failed",
-            "params_json": json.dumps({"projectCode": "A"}),
-            "error": "dcp_remote_failure",
-        }
-
-        plugin, command = _make_plugin_with_command("refresh_towers_for_project")
-        mock_client = MagicMock()
-        mock_client.sync.return_value = {"status": "accepted"}
-
-        with patch("src.datahub.core.services.job_service.find_command", return_value=command), \
-             patch("src.datahub.core.services.job_service.find_plugin_for_job", return_value=plugin), \
-             patch("src.datahub.core.services.job_service.new_producer_job_id", return_value="prod_retry_001"):
-            svc = _make_p55_service(store, [plugin], trigger_clients={"dcp": mock_client})
-            svc.retry_failed_children("ing_parent_001")
-
-        store.reopen_fanout_run.assert_called_once_with("ing_parent_001")
-        store.reopen_parent_ingestion_job.assert_called_once_with("ing_parent_001")
-
 
 # ---------------------------------------------------------------------------
 # P5.5.2: reopen_job_for_retry uses downloader_job_id, concurrent protection,

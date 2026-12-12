@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
@@ -134,10 +135,14 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
                     "update tables.yaml version and provide a migration"
                 )
             self._migrate_metadata_columns(conn)
+            self._reconcile_closed_fanouts(conn)
+            active = conn.execute("SELECT registry_json FROM schema_versions WHERE active = 1").fetchone()
+            previous = json.loads(active[0]).get("tables", {}) if active else {}
             for table in self.registry.tables.values():
                 self._migrate_business_table(conn, table)
                 create_business_table(conn, table)
                 self._validate_business_table_schema(conn, table)
+                self._check_table_policy(conn, table, previous.get(table.table_name, {}))
             conn.execute("UPDATE schema_versions SET active = 0 WHERE schema_version != ?", (version,))
             conn.execute(
                 """
@@ -186,10 +191,54 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
             return int(cursor.rowcount or 0)
 
     @staticmethod
+    def _check_table_policy(conn: sqlite3.Connection, table, previous: dict[str, Any]) -> None:
+        # Retain policies even when a plugin is temporarily isolated at startup.
+        row = conn.execute(
+            "SELECT * FROM business_table_policies WHERE table_name = ?", (table.table_name,),
+        ).fetchone()
+        if row:
+            previous = {
+                "write_mode": row["write_mode"],
+                "primary_key": json.loads(row["primary_key_json"]),
+                "scope_column_names": json.loads(row["scope_columns_json"]),
+            }
+        if "write_mode" in previous and (
+            previous["write_mode"] != table.write_mode
+            or tuple(previous.get("primary_key") or ()) != table.primary_key
+            or (table.write_mode == "replace_scope"
+                and tuple(previous.get("scope_column_names") or ()) != table.scope_column_names)
+        ):
+            raise SchemaMigrationError(
+                f"{table.table_name} write_mode, primary_key or scope changed; write a versioned migration"
+            )
+        if not row:
+            conn.execute(
+                """INSERT INTO business_table_policies(table_name, write_mode, primary_key_json, scope_columns_json)
+                   VALUES (?, ?, ?, ?)""",
+                (table.table_name, table.write_mode, json.dumps(table.primary_key), json.dumps(table.scope_column_names)),
+            )
+
+    @staticmethod
     def _migrate_metadata_columns(conn: sqlite3.Connection) -> None:
+        items = {row[1] for row in conn.execute("PRAGMA table_info(fanout_items)")}
+        if "retry_source" not in items:
+            conn.execute("ALTER TABLE fanout_items ADD COLUMN retry_source TEXT")
+        if "counts_for_breaker" not in items:
+            conn.execute("ALTER TABLE fanout_items ADD COLUMN counts_for_breaker INTEGER NOT NULL DEFAULT 1")
+        runs = {row[1] for row in conn.execute("PRAGMA table_info(scheduled_runs)")}
+        if "expected_steps" not in runs:
+            conn.execute("ALTER TABLE scheduled_runs ADD COLUMN expected_steps INTEGER")
         attempts = {row[1] for row in conn.execute("PRAGMA table_info(job_attempts)")}
         if "phase" not in attempts:
             conn.execute("ALTER TABLE job_attempts ADD COLUMN phase TEXT")
+        # Pre-attempt databases still need the old producer identity after a retry.
+        conn.execute(
+            """INSERT INTO job_attempts(ingestion_job_id, attempt_no, downloader_job_id, source, status,
+                      error, started_at, finished_at, created_at, updated_at)
+               SELECT ingestion_job_id, 1, downloader_job_id, source, status, error,
+                      started_at, finished_at, created_at, updated_at FROM ingestion_jobs j
+               WHERE NOT EXISTS (SELECT 1 FROM job_attempts a WHERE a.ingestion_job_id=j.ingestion_job_id)"""
+        )
 
         columns = {row[1] for row in conn.execute("PRAGMA table_info(ingestion_messages)").fetchall()}
         if "content_hash" not in columns:
@@ -254,10 +303,8 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
                     f"{table.table_name}.{name} nullability drift: registry=NOT NULL, db=NULL"
                 )
             if column.nullable and row["notnull"]:
-                logger.warning(
-                    "schema drift %s.%s: DB is NOT NULL but registry allows null",
-                    table.table_name,
-                    name,
+                raise SchemaMigrationError(
+                    f"{table.table_name}.{name} nullability drift: registry=NULL, db=NOT NULL"
                 )
 
         indexes = {
@@ -300,11 +347,22 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         retry_of_job_id: str | None = None,
         source: str = "api",
         fanout_claim: FanoutClaim | None = None,
+        scheduled_step_id: int | None = None,
     ) -> bool:
         now_text = datahub_now_text()
         with closing(self.connect()) as conn, conn:
             if fanout_claim and not self._bind_fanout_claim(conn, fanout_claim, parent_job_id, ingestion_job_id, now_text):
                 return False
+            if scheduled_step_id is not None:
+                bound = conn.execute(
+                    """UPDATE scheduled_run_steps SET job_id=?, updated_at=?
+                       WHERE id=? AND status='running' AND job_id IS NULL
+                       AND EXISTS (SELECT 1 FROM scheduled_runs r WHERE r.run_id=scheduled_run_steps.run_id
+                                   AND r.status='running')""",
+                    (ingestion_job_id, now_text, scheduled_step_id),
+                )
+                if not bound.rowcount:
+                    raise RuntimeError("plan step is no longer eligible for dispatch")
             conn.execute(
                 """
                 INSERT INTO ingestion_jobs(ingestion_job_id, parent_job_id, retry_of_job_id, plugin_id, trigger_key, downloader_job_id, dataset_key, params_json, source, status, started_at, created_at, updated_at)
@@ -411,8 +469,21 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
         )
         if cursor.rowcount:
             job = conn.execute(
-                "SELECT status FROM ingestion_jobs WHERE ingestion_job_id = ?", (ingestion_job_id,),
+                "SELECT status, producer_status_json, message_received FROM ingestion_jobs WHERE ingestion_job_id = ?",
+                (ingestion_job_id,),
             ).fetchone()
+            if job["status"] == "delivering":
+                report = json.loads(job["producer_status_json"] or "{}")
+                terminal = report.get("status")
+                sealed = report.get("sealed_message_count")
+                if terminal in ("succeeded", "partial") and type(sealed) is int and sealed == job["message_received"]:
+                    error = (report.get("current_message") or report.get("error")) if terminal == "partial" else None
+                    conn.execute(
+                        "UPDATE ingestion_jobs SET status=?, error=?, finished_at=? WHERE ingestion_job_id=?",
+                        (terminal, error, now, ingestion_job_id),
+                    )
+                    self._update_current_attempt(conn, ingestion_job_id, terminal, error, now)
+                    return
             self._update_current_attempt(conn, ingestion_job_id, job["status"], batch_committed=True)
 
     def list_job_attempts(self, ingestion_job_id: str) -> list[dict[str, Any]]:
@@ -424,7 +495,15 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
     def is_previous_job_attempt(self, conn: sqlite3.Connection, producer_job_id: str) -> bool:
         return conn.execute(
             """SELECT 1 FROM job_attempts a JOIN ingestion_jobs j USING (ingestion_job_id)
-               WHERE a.downloader_job_id = ? AND j.downloader_job_id != ? LIMIT 1""",
+               WHERE a.downloader_job_id = ? AND j.downloader_job_id IS NOT a.downloader_job_id
+               UNION ALL
+               SELECT 1 FROM ingestion_jobs j JOIN fanout_runs f ON f.parent_job_id=j.parent_job_id
+               WHERE j.downloader_job_id=? AND (
+                   j.status IN ('failed','cancelled') OR NOT EXISTS (
+                       SELECT 1 FROM fanout_items it WHERE it.child_job_id=j.ingestion_job_id
+                       AND it.status IN ('submitted','succeeded')
+                   )
+               ) LIMIT 1""",
             (producer_job_id, producer_job_id),
         ).fetchone() is not None
 
@@ -597,6 +676,22 @@ class DataHubStore(FanoutStoreMixin, ScheduleStoreMixin, AuthStoreMixin, JobQuer
 
     def query_table(self, table_name: str, filters: dict[str, Any], limit: int = 200) -> list[dict[str, Any]]:
         return self.query_table_page(table_name, filters, limit=limit)["items"]
+
+    def iter_table_rows(
+        self, table_name: str, filters: dict[str, Any], columns: tuple[str, ...],
+    ) -> Iterator[dict[str, Any]]:
+        """Read a projected local snapshot without imposing an API page limit."""
+        table = self.registry.require_table(table_name)
+        if not columns or any(column not in table.columns for column in columns):
+            raise ValueError("invalid projection")
+        where, params = self._filter_sql(table.columns, filters)
+        projection = ", ".join(quote_ident(column) for column in columns)
+        with closing(self.connect()) as conn:
+            cursor = conn.execute(
+                f"SELECT {projection} FROM {quote_ident(table_name)}{where} ORDER BY rowid DESC", params,
+            )
+            while rows := cursor.fetchmany(512):
+                yield from map(dict, rows)
 
     def get_table_stats(self, table_name: str) -> dict[str, Any]:
         self.registry.require_table(table_name)

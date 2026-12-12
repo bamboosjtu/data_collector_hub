@@ -44,11 +44,12 @@ COMMIT
 - 每个 tick 的 item **终态更新**（succeeded/failed）缓冲后一次 `executemany` 提交。
 - 统计前先 flush，保证 `get_fanout_stats` 读到最新状态。
 - submission/retry 即时提交，避免把外部 HTTP 调用包进长事务。
-- run 租约、连续失败、熔断、关闭仍是独立写操作。
+- run 租约、连续失败和熔断分别提交。关闭时在同一短事务中检查租约和剩余工作，写入 run、父 job 和当前 attempt 的终态。
+- 手工重试在同一事务内登记待重试项、重开 run 与父任务。调度器按可用容量认领，绑定新 attempt 后再发出请求。
 
 ### 2.3 计划 run
 
-- run 创建使用 `BEGIN IMMEDIATE` + “无 running run” 条件，原子去重。
+- run 创建和续跑使用 `BEGIN IMMEDIATE` 检查同一计划的执行互斥。创建事务同时插入全部步骤和预期步骤数。
 - step 状态/run 心跳逐步提交；长步骤轮询时刷新 `updated_at`。
 
 ## 3. 并发入口

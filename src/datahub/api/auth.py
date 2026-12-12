@@ -5,6 +5,8 @@ from typing import Protocol
 
 from fastapi import Header, HTTPException, Request, status
 
+from src.datahub.control.scopes import grants_scope
+
 _LOCAL_SCOPES = frozenset({"admin", "query"})
 LOCAL_OPS_COOKIE = "datahub_local_ops"
 
@@ -64,7 +66,7 @@ def require_scope(store: ApiKeyLookup, scope: str):
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail={"error": "invalid_api_key", "message": "API key is invalid or revoked"},
             )
-        if "admin" not in scopes and scope not in scopes:
+        if not grants_scope(scopes, scope):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={"error": "insufficient_scope", "message": f"API key does not grant scope: {scope}"},

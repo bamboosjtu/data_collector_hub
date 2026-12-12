@@ -97,13 +97,13 @@ def validate_row(table: TableSpec, row: dict[str, Any]) -> dict[str, Any]:
 
     if overflow_name is not None:
         existing_overflow = row.get(overflow_name)
-        if isinstance(existing_overflow, dict):
+        if existing_overflow is not None:
+            if not isinstance(existing_overflow, dict):
+                raise ValueError(f"schema_mismatch: {table.table_name}.{overflow_name} must be an object")
             overflow.update(existing_overflow)
         overflow = _filter_overflow(table, overflow)
-        if overflow:
+        if overflow or existing_overflow is not None:
             normalized[overflow_name] = overflow
-        elif existing_overflow is not None:
-            normalized[overflow_name] = existing_overflow
 
     for key in table.primary_key:
         if normalized.get(key) is None:

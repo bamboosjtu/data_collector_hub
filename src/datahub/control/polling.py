@@ -7,13 +7,12 @@ from datetime import timedelta
 from typing import Any, Protocol
 
 from src.datahub.contracts.collector import ConnectorClient
-from src.datahub.control.job_state import SUBMISSION_UNCONFIRMED
+from src.datahub.control.job_state import SUBMISSION_UNCONFIRMED, observed_status
 from src.datahub.core.time_utils import datahub_now
 
 
 class PollingRepository(Protocol):
     def list_pollable_jobs(self, limit: int) -> list[dict[str, Any]]: ...
-    def list_stale_jobs(self, cutoff: str) -> list[dict[str, Any]]: ...
     def list_active_job_parents(self) -> list[dict[str, Any]]: ...
     def list_child_job_statuses(self, parent_id: str) -> list[dict[str, Any]]: ...
     def has_fanout_run(self, parent_job_id: str) -> bool: ...
@@ -87,7 +86,11 @@ def poll_downloader_jobs(
         client = trigger_clients.get(plugin_id) if plugin_id else None
         if client is None:
             return row, None
-        return row, client.get_job_status(row["downloader_job_id"])
+        try:
+            return row, client.get_job_status(row["downloader_job_id"])
+        except Exception:
+            logger.exception("producer status check failed for %s", row["ingestion_job_id"])
+            return row, None
 
     if rows:
         with ThreadPoolExecutor(max_workers=max(1, min(poll_workers, len(rows)))) as pool:
@@ -106,18 +109,22 @@ def poll_downloader_jobs(
         summary["polled"] += 1
         dl_raw_status = dl_status.get("status", "")
         mapped_status = _DOWNLOADER_STATUS_MAP.get(dl_raw_status)
-        sealed_count = dl_status.get("sealed_message_count")
-        awaiting_ingestion = (
-            mapped_status in ("succeeded", "partial")
-            and type(sealed_count) is int
-            and sealed_count > (row["message_received"] or 0)
-        )
-        if awaiting_ingestion:
-            # Count distinct committed messages, not delivery attempts.
-            # Keep the idle deadline tied to ingestion progress.
-            if current_status == "delivering":
+        if not mapped_status:
+            continue
+        mapped_status = observed_status(mapped_status, dl_status.get("sealed_message_count"), row["message_received"] or 0)
+        if current_status == "delivering":
+            if mapped_status in ("accepted", "running"):
                 continue
-            mapped_status = "delivering"
+            # Persist the first seal even when the producer was already delivering.
+            # A repeated seal is not progress and must not renew the deadline.
+            prior = json.loads(row["producer_status_json"] or "{}")
+            if (prior.get("status") in ("succeeded", "partial")
+                    and type(prior.get("sealed_message_count")) is int
+                    and prior["sealed_message_count"] > (row["message_received"] or 0)
+                    and mapped_status not in ("failed", "cancelled")):
+                continue
+        if current_status == "running" and mapped_status == "accepted":
+            continue
 
         if mapped_status and mapped_status != current_status:
             error = None
@@ -142,10 +149,12 @@ def poll_downloader_jobs(
             )
 
     stale_cutoff = (datahub_now() - timedelta(seconds=stale_threshold_seconds)).strftime("%Y-%m-%d %H:%M:%S")
-    stale_rows = store.list_stale_jobs(stale_cutoff)
-    for row in stale_rows:
+    # Never expire an attempt that did not get a turn in this poll cycle.
+    for row, _ in polled_rows:
+        if (row["updated_at"] or row["started_at"] or "") >= stale_cutoff:
+            continue
         error = "job stale: no status update within threshold"
-        if row["parent_job_id"] and row["status"] == "triggering":
+        if row["status"] == "triggering":
             error = SUBMISSION_UNCONFIRMED
         changed = store.mark_job(
             row["ingestion_job_id"],

@@ -52,7 +52,9 @@ def prepare_payload(registry: SchemaRegistry, payload: dict[str, Any], apply_sco
             raise ValueError(
                 f"incomplete_snapshot: {table.table_name} replace_scope requires a complete snapshot in one batch"
             )
-        raw_rows = table_payload.get("rows") or []
+        raw_rows = table_payload.get("rows")
+        if not isinstance(raw_rows, list):
+            raise ValueError(f"invalid_batch: {table.table_name} requires an explicit rows list")
         valid_rows: list[dict[str, Any]] = []
         for raw_row in raw_rows:
             row = dict(raw_row)

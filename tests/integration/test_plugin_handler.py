@@ -49,7 +49,7 @@ def test_dcp_handler_runs_with_operations_and_legacy_context():
     command = next(cmd for cmd in plugin.commands if cmd.name == "refresh_towers_for_current_plan_projects")
     handler = load_plugin_handler(command.trigger["handler"], plugin_name=plugin.name)
     store = MagicMock()
-    store.query_table.return_value = [{"prjCode": "P1"}]
+    store.iter_table_rows.return_value = [{"prjCode": "P1"}]
     params = {
         "store": store, "plugins": [plugin], "trigger_clients": {},
         "ingestion_job_id": "parent", "callback_base_url": "", "params": {}, "plugin": plugin,

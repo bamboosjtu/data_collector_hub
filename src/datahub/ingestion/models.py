@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class TablePayload(BaseModel):
     table_name: str = Field(min_length=1, max_length=200)
     scope_values: dict[str, Any] = Field(default_factory=dict)
-    rows: list[dict[str, Any]] = Field(default_factory=list)
+    rows: list[dict[str, Any]]
 
 
 class TableBatchPayload(BaseModel):

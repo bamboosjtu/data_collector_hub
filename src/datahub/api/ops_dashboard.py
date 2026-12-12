@@ -139,6 +139,12 @@ select{height:30px}
   </div>
 </div>
 <p class="subtitle">Operational console for ingestion jobs, fan-out retries, and scheduled collection plans.</p>
+<div class="toolbar">
+  <label>Ingestion key <input id="ingestion-key" type="password" autocomplete="off" spellcheck="false"
+         placeholder="仅本页使用" aria-describedby="ingestion-note"></label>
+  <button id="clear-ingestion-key" type="button">清除</button>
+  <span id="ingestion-note">触发和重试须提供 ingestion 权限的密钥。关闭或刷新页面后清除。</span>
+</div>
 
 <div class="tabs">
   <div class="tab active" onclick="switchTab('commands')">Commands</div>
@@ -158,7 +164,7 @@ select{height:30px}
         <select id="cmd-select" onchange="onCmdSelect()" style="width:100%"><option value="">-- select --</option></select>
         <div id="cmd-hint" style="color:var(--muted);font-size:12px"></div>
         <div><span class="badge badge-blue">source: ui_manual</span></div>
-        <button class="primary" onclick="triggerCommand()" title="Trigger selected command with source=ui_manual">Trigger</button>
+        <button class="primary" data-ingestion disabled onclick="triggerCommand()" title="Trigger selected command with source=ui_manual">Trigger</button>
       </div>
       <div class="cmd-right">
         <label style="color:var(--muted);font-size:12px;font-weight:600">Params JSON</label>
@@ -230,6 +236,25 @@ select{height:30px}
 const API = '';
 // /ops is loopback-only; the server allows local admin/query scopes without a key.
 const headers = {'Content-Type': 'application/json'};
+const keyInput = document.getElementById('ingestion-key');
+function ingestionHeaders() {
+  const token = keyInput.value.trim();
+  if (!token) throw new Error('请先输入 ingestion key');
+  return {...headers, 'X-API-Key': token};
+}
+function updateWriteButtons() {
+  const disabled = !keyInput.value.trim();
+  document.querySelectorAll('[data-ingestion]').forEach(button => { button.disabled = disabled; });
+}
+function clearIngestionKey() {
+  keyInput.value = '';
+  updateWriteButtons();
+}
+keyInput.addEventListener('input', updateWriteButtons);
+document.getElementById('clear-ingestion-key').addEventListener('click', clearIngestionKey);
+window.addEventListener('pagehide', clearIngestionKey);
+new MutationObserver(updateWriteButtons).observe(document.body, {childList: true, subtree: true});
+clearIngestionKey();
 
 document.addEventListener('DOMContentLoaded', function() {
   const b = document.getElementById('api-key-badge');
@@ -348,7 +373,7 @@ async function triggerCommand() {
   confirmAction('Trigger command "'+cmd+'" with source=ui_manual?', async () => {
     try {
       const resp = await fetch(API+'/ingestion/v1/jobs', {
-        method:'POST', headers,
+        method:'POST', headers:ingestionHeaders(), redirect:'error',
         body: JSON.stringify({command:cmd, params, source:'ui_manual'})
       });
       const result = await resp.json();
@@ -428,7 +453,7 @@ async function loadJobs(resetPage) {
       +'<td class="col-created">'+esc(fmtTime(j.created_at))+'</td>'
       +'<td class="col-actions"><div class="action-stack">'
         +'<button onclick="showJobDetail('+jsArg(j.ingestion_job_id)+')" title="View job detail">Detail</button>'
-        +(canRetry ? '<button class="danger" onclick="retryJob('+jsArg(j.ingestion_job_id)+','+jsArg(j.trigger_key||'')+')" title="Retry this job">Retry</button>' : '')
+        +(canRetry ? '<button class="danger" data-ingestion disabled onclick="retryJob('+jsArg(j.ingestion_job_id)+','+jsArg(j.trigger_key||'')+')" title="Retry this job">Retry</button>' : '')
       +'</div></td></tr>';
   }
   html += '</table></div>';
@@ -464,7 +489,7 @@ function renderJobDetail(j) {
     +'<div class="section-label">Result</div>'
     +'<pre>'+htmlJson(j.result_json)+'</pre>';
   if (canRetry) {
-    html += '<div style="margin-top:12px"><button class="danger" onclick="retryJob('+jsArg(j.ingestion_job_id)+','+jsArg(j.trigger_key||'')+')" title="Retry this failed/partial/cancelled job">Retry This Job</button></div>';
+    html += '<div style="margin-top:12px"><button class="danger" data-ingestion disabled onclick="retryJob('+jsArg(j.ingestion_job_id)+','+jsArg(j.trigger_key||'')+')" title="Retry this failed/partial/cancelled job">Retry This Job</button></div>';
   }
   return html;
 }
@@ -490,16 +515,16 @@ function renderFanoutDetail(data, parentJobId) {
   }
   html += '</div>';
 
-  const failedCount = (stats['failed']||0) + (stats['skipped']||0);
-  const childRetryable = items.filter(i => i.child_status && RETRYABLE.has(i.child_status)).length;
-  const totalRetryable = failedCount + childRetryable;
+  const eligible = item => ['failed','skipped','succeeded'].includes(item.status)
+    && (item.child_job_id ? RETRYABLE.has(item.child_status) : item.status !== 'succeeded');
+  const totalRetryable = items.filter(eligible).length;
   if (totalRetryable > 0) {
     html += '<div class="section-label">Retry Failed Children</div>'
       +'<div class="card" style="margin-bottom:0">'
       +'<p style="color:var(--muted);font-size:12px;margin-bottom:8px">'+totalRetryable+' retryable items (failed/skipped items or failed/partial/cancelled child jobs).</p>'
       +'<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
       +'<label style="color:var(--muted);font-size:12px">Item indexes <input id="retry-item-indexes" size="30" placeholder="e.g. 322,402 or leave empty for all"></label>'
-      +'<button class="danger" onclick="retryFailedChildren('+jsArg(parentJobId)+')" title="Retry failed/skipped fan-out items">Retry Failed Children</button>'
+      +'<button class="danger" data-ingestion disabled onclick="retryFailedChildren('+jsArg(parentJobId)+')" title="Retry failed/skipped fan-out items">Retry Failed Children</button>'
       +'</div>'
       +'<p style="color:var(--muted);font-size:11px;margin-top:6px">Copy item_index from table below. Leave empty to retry all failed/skipped items.</p>'
       +'</div>';
@@ -509,7 +534,7 @@ function renderFanoutDetail(data, parentJobId) {
     +'<div class="table-wrap"><table class="data-table" style="min-width:1100px"><tr><th style="width:70px">Index</th><th style="width:100px">Item Status</th><th style="width:60px">Retry#</th><th class="col-parent">Child Job</th><th class="col-source">Child Source</th><th class="col-status">Child Status</th><th class="col-retry">Retry Of</th><th>Params</th><th class="col-error">Error</th><th class="col-actions">Action</th></tr>';
   for (const i of items) {
     const cp = fmtJson(i.params_json);
-    const cRetry = i.child_status && RETRYABLE.has(i.child_status);
+    const cRetry = eligible(i);
     html += '<tr>'
       +'<td>'+i.item_index+'</td>'
       +'<td>'+statusBadge(i.status)+'</td>'
@@ -520,7 +545,7 @@ function renderFanoutDetail(data, parentJobId) {
       +'<td class="mono">'+(i.child_retry_of_job_id ? '<span class="link" onclick="showJobDetail('+jsArg(i.child_retry_of_job_id)+')">'+esc(shortId(i.child_retry_of_job_id))+'</span>' : '-')+'</td>'
       +'<td class="mono"><span class="text-ellipsis" title="'+esc(cp)+'">'+esc(cp.substring(0,50))+'</span></td>'
       +'<td class="error-cell">'+esc(i.error||i.child_error||'-')+'</td>'
-      +'<td>'+(cRetry ? '<button class="danger" onclick="retryJob('+jsArg(i.child_job_id)+','+jsArg('')+')" title="Retry this child">Retry</button>' : '')+'</td>'
+      +'<td>'+(cRetry ? '<button class="danger" data-ingestion disabled onclick="retryFailedChildren('+jsArg(parentJobId)+','+i.item_index+')" title="Retry this child">Retry</button>' : '')+'</td>'
       +'</tr>';
   }
   html += '</table></div>';
@@ -582,7 +607,7 @@ async function showJobDetail(jobId) {
             +'<td class="mono">'+(c.retry_of_job_id ? '<span class="link" onclick="showJobDetail('+jsArg(c.retry_of_job_id)+')">'+esc(shortId(c.retry_of_job_id))+'</span>' : '-')+'</td>'
             +'<td class="mono"><span class="text-ellipsis" title="'+esc(cp)+'">'+esc(cp.substring(0,50))+'</span></td>'
             +'<td class="error-cell">'+esc(c.error||'-')+'</td>'
-            +'<td>'+(cRetry ? '<button class="danger" onclick="retryJob('+jsArg(c.ingestion_job_id)+','+jsArg(c.trigger_key||'')+')" title="Retry child">Retry</button>' : '')+'</td>'
+            +'<td>'+(cRetry ? '<button class="danger" data-ingestion disabled onclick="retryJob('+jsArg(c.ingestion_job_id)+','+jsArg(c.trigger_key||'')+')" title="Retry child">Retry</button>' : '')+'</td>'
             +'</tr>';
         }
         childHtml += '</table></div>';
@@ -641,13 +666,17 @@ async function showRunDetail(runId) {
 async function retryJob(jobId, cmd) {
   confirmAction('Retry job '+jobId+'?\nCommand: '+cmd, async () => {
     try {
-      const resp = await fetch(API+'/ingestion/v1/jobs/'+encodeURIComponent(jobId)+'/retry', {method:'POST', headers});
+      const resp = await fetch(API+'/ingestion/v1/jobs/'+encodeURIComponent(jobId)+'/retry', {method:'POST', headers:ingestionHeaders(), redirect:'error'});
       const result = await readJsonOrText(resp);
       if (resp.ok) {
         toast('Retry started: '+result.ingestion_job_id, 'success');
         loadJobs();
       } else {
         const d = result.detail || result;
+        if (d.error === 'fanout_retry_required') {
+          toast('请在 Fan-out 中选择需要重试的子项', 'info');
+          return showFanoutDetail(d.parent_job_id || jobId);
+        }
         toast('Error: '+(d.error||'')+' - '+(d.message||JSON.stringify(d))+(d.ingestion_job_id ? ' (job: '+d.ingestion_job_id+')' : ''), 'error');
       }
     } catch(e) { toast('Retry failed: '+e.message, 'error'); }
@@ -682,10 +711,12 @@ async function loadFanout() {
   el.innerHTML = html;
 }
 
-async function retryFailedChildren(parentJobId) {
+async function retryFailedChildren(parentJobId, singleIndex) {
   const indexesStr = document.getElementById('retry-item-indexes')?.value?.trim();
   let body = null;
-  if (indexesStr) {
+  if (singleIndex !== undefined) {
+    body = {item_indexes: [singleIndex]};
+  } else if (indexesStr) {
     const indexes = indexesStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
     if (indexes.length === 0) return toast('Invalid item indexes', 'error');
     body = {item_indexes: indexes};
@@ -693,12 +724,12 @@ async function retryFailedChildren(parentJobId) {
   confirmAction('Retry failed children of '+parentJobId+'?'+(body ? ' Items: '+body.item_indexes.join(',') : ' All failed items'), async () => {
     try {
       const resp = await fetch(API+'/ingestion/v1/jobs/'+encodeURIComponent(parentJobId)+'/retry-failed-children', {
-        method:'POST', headers,
+        method:'POST', headers:ingestionHeaders(), redirect:'error',
         body: body ? JSON.stringify(body) : undefined
       });
       const result = await readJsonOrText(resp);
       if (resp.ok) {
-        toast('Retry submitted: '+result.submitted+' submitted, '+result.skipped+' skipped', 'success');
+        toast('Retry queued: '+result.queued+' queued, '+result.skipped+' skipped', 'success');
         showFanoutDetail(parentJobId);
       } else {
         const d = result.detail || result;

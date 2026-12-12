@@ -134,9 +134,9 @@ class TestHealthReady:
 class TestBackupSqlite:
     """Test backup_sqlite.py script."""
 
-    def test_backup_temp_db(self):
-        tmpdir = tempfile.mkdtemp()
-        db_path = Path(tmpdir) / "test_backup.db"
+    def test_backup_temp_db(self, tmp_path):
+        db_path = tmp_path / "test_backup.db"
+        output = tmp_path / "backups"
         conn = sqlite3.connect(str(db_path))
         create_metadata_tables(conn)
         conn.execute(
@@ -147,11 +147,14 @@ class TestBackupSqlite:
         conn.close()
 
         result = subprocess.run(
-            [sys.executable, str(PROJECT_ROOT / "scripts" / "backup_sqlite.py"), "--db", str(db_path)],
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "backup_sqlite.py"), "--db", str(db_path),
+             "--output-dir", str(output)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(PROJECT_ROOT),
         )
         assert result.returncode == 0, f"backup failed: {result.stderr}"
         backup_path = result.stdout.strip()
+        assert Path(backup_path).parent == output
+        assert "test_backup" in Path(backup_path).name
         assert backup_path, "no backup path printed"
         assert Path(backup_path).exists(), f"backup file not found: {backup_path}"
         assert Path(backup_path).stat().st_size > 0, "backup file is empty"

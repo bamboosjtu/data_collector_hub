@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import importlib
+import keyword
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -278,8 +280,10 @@ def _validate_manifest(payload: dict[str, Any]) -> None:
         if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
             raise ValueError(f"query route {path} query_filters must map column names to parameter names")
         reserved = {"request", "limit", "offset"}
+        if len(set(mapping.values())) != len(mapping):
+            raise ValueError(f"query route {path} has duplicate query parameter names")
         for param_name in mapping.values():
-            if not param_name.isidentifier() or param_name in reserved:
+            if not param_name.isidentifier() or keyword.iskeyword(param_name) or param_name in reserved:
                 raise ValueError(f"query route {path} has invalid query parameter name: {param_name!r}")
         default_limit = item.get("default_limit", 200)
         max_limit = item.get("max_limit", 200)
@@ -407,6 +411,10 @@ def _validate_plugin(plugin: PluginSpec) -> None:
         if plan.schedule_type not in {"manual", "daily"}:
             raise ValueError(f"plan {plan.name} has unsupported schedule_type: {plan.schedule_type}")
         if plan.schedule_type == "daily":
+            try:
+                ZoneInfo(plan.timezone)
+            except (ValueError, ZoneInfoNotFoundError) as exc:
+                raise ValueError(f"plan {plan.name} has invalid timezone: {plan.timezone}") from exc
             if not plan.schedule_time:
                 raise ValueError(f"plan {plan.name} requires schedule_time")
             try:

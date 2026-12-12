@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class HandlerOperations:
     query_table: Callable[..., list[dict[str, Any]]]
+    iter_table_rows: Callable[..., Iterator[dict[str, Any]]]
     mark_job: Callable[..., bool]
     create_fanout_run_with_items: Callable[..., None]
     submit_command: Callable[..., Any] | None
@@ -87,6 +88,7 @@ def build_handler_context(
     if command.trigger.get("context") == "operations":
         context["operations"] = HandlerOperations(
             query_table=store.query_table,
+            iter_table_rows=store.iter_table_rows,
             mark_job=store.mark_job,
             create_fanout_run_with_items=store.create_fanout_run_with_items,
             submit_command=job_service.submit_command if job_service is not None else None,
