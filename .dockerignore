@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!uv.lock
+!src/**/*.py
+!plugins/**/*.py
+!plugins/*/plugin.yaml
+!plugins/*/tables.yaml
+!scripts/create_api_key.py
+!scripts/backup_sqlite.py
+!deploy/container.py
+**/__pycache__/
+**/*.pyc

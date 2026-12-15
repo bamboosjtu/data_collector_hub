@@ -113,6 +113,9 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
+/.secrets/
 .venv
 env/
 venv/

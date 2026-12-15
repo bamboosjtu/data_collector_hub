@@ -30,7 +30,15 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        raw_key = os.getenv("DATAHUB_CALLBACK_API_KEY", "").strip() or _UNCONFIGURED
+        raw_key = os.getenv("DATAHUB_CALLBACK_API_KEY", "").strip()
+        key_file = os.getenv("DATAHUB_CALLBACK_API_KEY_FILE", "").strip()
+        if key_file:
+            if raw_key:
+                raise RuntimeError("configure only one callback key source")
+            raw_key = Path(key_file).read_text(encoding="utf-8").strip()
+            if not raw_key:
+                raise RuntimeError("callback key file is empty")
+        raw_key = raw_key or _UNCONFIGURED
         dev_mode = os.getenv("DATAHUB_DEV_MODE", "0").strip().lower() in ("1", "true", "yes")
 
         # In dev mode, fall back to a known dev key if none configured.

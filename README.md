@@ -48,7 +48,22 @@ tests/                    unit / integration
 4. **fan-out**：父 job 按 item 提交子 job；scheduler 负责租约、并发、冷却、重试、熔断和关闭。
 5. **计划**：插件 `plans` seed 到 `scheduled_plans`；scheduler tick 到点触发，run 步骤按顺序执行。
 
-## 快速开始
+## Docker Compose 单机部署
+
+推荐使用 Linux 容器运行一个 DataHub 实例，producer 独立部署。下例适用于源码构建和全新数据卷。启动前阅读 [Compose 部署与恢复手册](docs/runbook/docker.md)，根据网络位置确认 producer 地址和回调地址。
+
+```sh
+docker compose build datahub
+docker compose run --rm --no-deps datahub init
+docker compose up -d --no-build --wait
+docker compose ps
+```
+
+初始化会一次性输出管理员和操作员密钥，请妥善保存。默认发布到宿主机 `127.0.0.1:8000`。桥接模式下通过带 key 的 API 管理，`/ops` 仍严格限制回环来源。需要本机运维界面时，Linux 可使用 [host 配置](compose.host.yaml)。
+
+数据库、回调密钥、归档和备份使用独立本地卷。保持 Compose 项目名稳定，升级时先备份并停止旧实例。推送正式版本标签 `vX.Y.Z` 时，CI 会在测试通过后发布 GHCR 镜像及部署包。
+
+## 本地快速开始
 
 ### 1. 环境
 
@@ -217,6 +232,8 @@ tables:
 |---|---|---|
 | `DATAHUB_DB_PATH` | `data/datahub_mvp.db` | SQLite 路径 |
 | `DATAHUB_PLUGIN_DIR` | `plugins` | 插件目录 |
+| `DATAHUB_CONNECTOR_DCP_URL` | 使用插件默认值 | 覆盖 DCP producer 地址，原生默认为 `http://localhost:8010` |
+| `DATAHUB_CALLBACK_API_KEY_FILE` | 未设置 | 从文件读取回调密钥，与直接传入密钥互斥 |
 | `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调 URL |
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 自动 `dev-ingestion-key`） | 回调 key；生产必填 |
 | `DATAHUB_DEV_MODE` | `0` | dev key/`db_path` 输出 |

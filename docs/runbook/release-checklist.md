@@ -1,5 +1,13 @@
 # 发布检查清单
 
+## 容器发布
+
+- [ ] 校验 [Compose 部署配置](docker.md) 及可选 host 覆盖配置
+- [ ] 执行 `docker compose build datahub` 和 `python tests/docker/smoke.py`
+- [ ] 核对镜像 SQLite 版本、单实例文件锁、回调密钥与数据卷归属
+- [ ] 验证实际网络中的 producer 接单和回调，以及本机运维入口的来源限制
+- [ ] 备份数据库和对应密钥，记录旧镜像版本并验证恢复
+
 ## 代码与配置
 
 - [ ] `uv run --extra dev pytest tests/unit tests/integration -q` 全绿

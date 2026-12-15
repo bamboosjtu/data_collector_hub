@@ -1,0 +1,21 @@
+services:
+  producer:
+    image: ${DATAHUB_IMAGE}
+    entrypoint: ["python", "/fixture.py"]
+    volumes:
+      - ./tests/docker/producer.py:/fixture.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/').close()"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  datahub:
+    environment:
+      DATAHUB_CONNECTOR_DCP_URL: http://producer:8010
+      DATAHUB_CALLBACK_BASE_URL: http://datahub:8000
+      DATAHUB_ARTIFACT_DIR: /artifacts
+      DATAHUB_COLLECTION_SCHEDULER_ENABLED: "1"
+    healthcheck:
+      interval: 3s
+      timeout: 5s
+      retries: 20

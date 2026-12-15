@@ -1,5 +1,7 @@
 # DataHub 运维手册
 
+本页说明原生 Python 运行方式。生产容器的初始化、网络、持久化、升级和回滚请使用 [Docker Compose 部署手册](docker.md)。
+
 ## 1. 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -8,6 +10,8 @@
 | `DATAHUB_PLUGIN_DIR` | `plugins` | 插件目录 |
 | `DATAHUB_CALLBACK_BASE_URL` | `http://localhost:8000` | 回调 URL |
 | `DATAHUB_CALLBACK_API_KEY` | 无（dev 自动 `dev-ingestion-key`） | 回调 key；生产必填 |
+| `DATAHUB_CALLBACK_API_KEY_FILE` | 无 | 可替代直接传入回调 key，两种方式互斥 |
+| `DATAHUB_CONNECTOR_DCP_URL` | 未设置 | 覆盖 DCP 插件默认 producer 地址 |
 | `DATAHUB_DEV_MODE` | `0` | 1=创建 dev key/输出 db_path |
 | `DATAHUB_STRICT_PLUGINS` | `0` | 1=坏插件 fail-fast；0=隔离并报告 |
 | `DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS` | `30` | 失败 payload 保留天数；0=关闭 |

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import keyword
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ _PLAN_KEYS = frozenset({
     "wait_timeout_seconds", "poll_interval_seconds", "steps",
 })
 _SCOPE_KEYS = frozenset({"table", "map"})
-_CONNECTOR_KEYS = frozenset({"type", "base_url", "timeout_seconds"})
+_CONNECTOR_KEYS = frozenset({"type", "base_url", "base_url_env", "timeout_seconds"})
 _DISPLAY_KEYS = frozenset({"label", "description"})
 
 
@@ -225,6 +226,15 @@ def _validate_manifest(payload: dict[str, Any]) -> None:
     _reject_unknown(display, _DISPLAY_KEYS, "display")
     connector = _require_mapping(payload.get("connector") or {}, "connector")
     _reject_unknown(connector, _CONNECTOR_KEYS, "connector")
+    env_name = connector.get("base_url_env")
+    if env_name is not None:
+        if not isinstance(env_name, str) or not env_name.startswith("DATAHUB_CONNECTOR_") or not env_name.isidentifier():
+            raise ValueError("connector.base_url_env must name a DATAHUB_CONNECTOR_* variable")
+        if env_name in os.environ:
+            override = os.environ[env_name].strip()
+            if not override:
+                raise ValueError(f"{env_name} must not be empty")
+            connector["base_url"] = override
     connector_type = connector.get("type")
     if not isinstance(connector_type, str) or not connector_type.strip():
         raise ValueError("connector.type must be a non-empty string")
@@ -236,7 +246,8 @@ def _validate_manifest(payload: dict[str, Any]) -> None:
         if not isinstance(base_url, str):
             raise ValueError("connector.base_url must be a string")
         parsed = urlparse(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None
+                or parsed.query or parsed.fragment or any(c.isspace() for c in base_url) or parsed.port == 0):
             raise ValueError("connector.base_url must be an absolute http(s) URL")
 
     for item in payload.get("commands") or []:

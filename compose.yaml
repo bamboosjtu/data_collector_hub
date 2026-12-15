@@ -1,0 +1,38 @@
+services:
+  datahub:
+    image: ${DATAHUB_IMAGE:-data-collector-hub:local}
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${DATAHUB_PUBLISH_IP:-127.0.0.1}:${DATAHUB_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATAHUB_CALLBACK_BASE_URL: ${DATAHUB_CALLBACK_BASE_URL:-http://127.0.0.1:${DATAHUB_PORT:-8000}}
+      DATAHUB_CONNECTOR_DCP_URL: ${DATAHUB_CONNECTOR_DCP_URL:-http://host.docker.internal:8010}
+      DATAHUB_TIMEZONE: ${DATAHUB_TIMEZONE:-Asia/Shanghai}
+      DATAHUB_STRICT_PLUGINS: ${DATAHUB_STRICT_PLUGINS:-1}
+      DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS: ${DATAHUB_FAILED_PAYLOAD_RETENTION_DAYS:-30}
+      DATAHUB_INGEST_WORKERS: ${DATAHUB_INGEST_WORKERS:-2}
+      DATAHUB_INGEST_MAX_PENDING: ${DATAHUB_INGEST_MAX_PENDING:-100}
+      DATAHUB_ARTIFACT_DIR: ${DATAHUB_ARTIFACT_DIR:-}
+      DATAHUB_COLLECTION_SCHEDULER_ENABLED: ${DATAHUB_COLLECTION_SCHEDULER_ENABLED:-0}
+      DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS: ${DATAHUB_COLLECTION_SCHEDULER_TICK_SECONDS:-30}
+    volumes:
+      - db:/data
+      - keys:/keys
+      - artifacts:/artifacts
+      - backups:/backups
+
+volumes:
+  db:
+  keys:
+  artifacts:
+  backups:

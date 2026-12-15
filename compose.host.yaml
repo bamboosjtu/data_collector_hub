@@ -1,0 +1,10 @@
+# Optional on Linux. Keep the service on the host loopback for local /ops.
+services:
+  datahub:
+    network_mode: host
+    ports: !reset []
+    extra_hosts: !reset []
+    environment:
+      DATAHUB_BIND: 127.0.0.1
+      DATAHUB_CONNECTOR_DCP_URL: ${DATAHUB_CONNECTOR_DCP_URL:-http://127.0.0.1:8010}
+      DATAHUB_CALLBACK_BASE_URL: http://127.0.0.1:8000

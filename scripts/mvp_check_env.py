@@ -52,7 +52,20 @@ def check_required() -> bool:
         all_ok = False
 
     dev_mode = _truthy(os.getenv("DATAHUB_DEV_MODE"))
-    api_key = os.getenv("DATAHUB_CALLBACK_API_KEY")
+    api_key = os.getenv("DATAHUB_CALLBACK_API_KEY", "").strip()
+    key_file = os.getenv("DATAHUB_CALLBACK_API_KEY_FILE", "").strip()
+    if key_file:
+        if api_key:
+            _fail("configure only one callback key source")
+            all_ok = False
+        try:
+            with open(key_file, encoding="utf-8") as handle:
+                api_key = handle.read().strip()
+        except (OSError, UnicodeError):
+            api_key = ""
+        if not api_key:
+            _fail("DATAHUB_CALLBACK_API_KEY_FILE must be readable and nonempty")
+            all_ok = False
     if dev_mode:
         if api_key:
             _ok("DATAHUB_CALLBACK_API_KEY is set")

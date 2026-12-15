@@ -145,6 +145,7 @@ def create_app(
         if clients:
             stop_event, thread = _start_status_poller(active_store, clients, interval=5.0, stale_threshold=1800)
             app.state.status_poller_stop = stop_event
+            app.state.status_poller_thread = thread
             handles.append((stop_event, thread))
             logger.info("status poller started (interval=5s, stale_threshold=1800s)")
 
@@ -167,6 +168,7 @@ def create_app(
         if scheduler is not None:
             stop_event, thread = scheduler
             app.state.collection_scheduler_stop = stop_event
+            app.state.collection_scheduler_thread = thread
             handles.append((stop_event, thread))
         return handles
 

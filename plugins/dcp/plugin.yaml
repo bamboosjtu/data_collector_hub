@@ -8,6 +8,7 @@ display:
 connector:
   type: downloader_sync
   base_url: http://localhost:8010
+  base_url_env: DATAHUB_CONNECTOR_DCP_URL
   timeout_seconds: 30
 
 transient_error_keywords:

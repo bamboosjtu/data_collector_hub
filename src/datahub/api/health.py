@@ -48,6 +48,8 @@ def build_health_router(
 
         fanout_thread = getattr(request.app.state, "fanout_scheduler_thread", None)
         fanout_status = "running" if fanout_thread is not None and fanout_thread.is_alive() else "unknown"
+        poller = getattr(request.app.state, "status_poller_thread", None)
+        scheduler = getattr(request.app.state, "collection_scheduler_thread", None)
 
         payload: dict[str, Any] = {
             "status": "degraded" if db_status == "error" or failures else "ok",
@@ -55,6 +57,8 @@ def build_health_router(
             "tables": len(registry.tables),
             "scheduler_enabled": settings.collection_scheduler_enabled,
             "fanout_scheduler": fanout_status,
+            "status_poller": "running" if poller is not None and poller.is_alive() else "unknown",
+            "collection_scheduler": "running" if scheduler is not None and scheduler.is_alive() else "unknown",
             "plugins_failed": len(failures),
             "plugin_failures": [
                 {"directory": failure.directory, "error": failure.error}

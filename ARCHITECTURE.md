@@ -210,6 +210,8 @@ tables:
 
 ## 8. 已知边界
 
+容器与本地进程共用应用工厂、插件及存储实现。[容器入口](deploy/container.py) 以非 root 用户运行单 worker，并在数据卷内持有独占锁。Compose 的默认桥接网络使用独立的 producer 和回调地址，保留回环鉴权。详见[部署与回滚](docs/runbook/docker.md)。
+
 - SQLite 单写者，极端并发仍可能排队；应用层写队列未实现。
 - 查询只支持等值过滤和 limit/offset。
 - 插件热加载不支持，变更需重启。
